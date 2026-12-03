@@ -1,0 +1,327 @@
+---
+title: "Stage 13 — Descriptive Diet Composition of *Paramormyrops kingsleyae*"
+author: "Gorsuch, Picq, Gallant"
+date: "`r Sys.Date()`"
+output:
+  html_document:
+    toc: true
+    toc_float: true
+    toc_depth: 3
+    code_folding: hide
+    theme: flatly
+    df_print: paged
+knit: (function(inputFile, encoding) { root <- rprojroot::find_root(".git/index"); rmarkdown::render(inputFile, encoding = encoding, output_dir = file.path(root, "output_data/07_Analysis")) })
+---
+
+```{r setup, include=FALSE}
+knitr::opts_chunk$set(echo = FALSE, warning = FALSE, message = FALSE,
+                      fig.width = 8, fig.height = 5, dpi = 300)
+
+# Root + object-layer API. core_setup.R builds ps1/ps2 (rarefied) and exposes,
+# via _models.R: build_ps_raw() (NON-rarefied NO_HOST + canonical metadata),
+# subset_pk(), family_glom(), clean_family_name(), the output harness
+# (stage_dir/write_table/tag_finding/open_log), and GLOBAL_FAMILY_COLORS.
+root <- rprojroot::find_root(".git/index")
+source(file.path(root, "code/07_Analysis/core_setup.R"))
+
+suppressPackageStartupMessages({library(dplyr); library(tidyr); library(ggplot2)})
+
+STAGE <- "diet_composition"
+open_log(STAGE)
+set.seed(RERUN_SEED)
+```
+
+# What does *P. kingsleyae* eat?
+
+The manuscript's headline analyses ask whether waveform morph structures diet.
+This stage steps back and states the **basic natural history** the same dataset
+contains but never reports as a finding: the ranked prey inventory, an
+aquatic-vs-terrestrial (autochthonous-vs-allochthonous) partition, and a short
+list of notable prey.
+
+All numbers here are **read-weighted family composition on the *P. kingsleyae*
+subset**, computed on the **non-rarefied** host-filtered (`NO_HOST`) tables so the
+full prey breadth and read totals are preserved (rarefaction to 3,000 reads,
+used for the beta-diversity tests, would truncate both). For traceability we also
+reproduce the whole-assemblage figures the diagnostics report already carries.
+
+```{r build-pk, include=FALSE}
+# Non-rarefied PK objects (all P. kingsleyae individuals, both primer sets).
+raw1 <- build_ps_raw(1)
+raw2 <- build_ps_raw(2)
+pk1  <- prune_taxa(taxa_sums(subset_pk(raw1)) > 0, subset_pk(raw1))
+pk2  <- prune_taxa(taxa_sums(subset_pk(raw2)) > 0, subset_pk(raw2))
+
+rr_log(sprintf("PK non-rarefied: PS1 = %d samples / %d ASVs; PS2 = %d samples / %d ASVs",
+               nsamples(pk1), ntaxa(pk1), nsamples(pk2), ntaxa(pk2)))
+
+# ---- read-weighted family composition on a phyloseq -------------------------
+# Returns Family / Order_key / reads / rel_abundance / n_asvs / prevalence (n of
+# samples with >0 reads) / n_samples, dropping ASVs with no Family assignment.
+family_composition <- function(ps, ps_label) {
+    tax <- as.data.frame(tax_table(ps), stringsAsFactors = FALSE)
+    fam <- clean_family_name(tax$Family)
+    ord <- sub("_[0-9]+$", "", sub("^[a-z]__", "", as.character(tax$Order)))
+    otu <- as(otu_table(ps), "matrix"); if (!taxa_are_rows(ps)) otu <- t(otu)
+
+    keep <- !is.na(fam)
+    otu <- otu[keep, , drop = FALSE]; fam <- fam[keep]; ord <- ord[keep]
+
+    # family x sample read matrix (collapse ASVs within family)
+    fam_x_samp <- rowsum(otu, group = fam)
+    # modal order per family (families are near-perfectly nested in one order)
+    ord_by_fam <- tapply(ord, fam, function(z) names(sort(table(z), decreasing = TRUE))[1])
+
+    tibble::tibble(
+        Family        = rownames(fam_x_samp),
+        Order         = unname(ord_by_fam[rownames(fam_x_samp)]),
+        reads         = as.numeric(rowSums(fam_x_samp)),
+        n_asvs        = as.integer(table(fam)[rownames(fam_x_samp)]),
+        prevalence    = as.integer(rowSums(fam_x_samp > 0)),
+        n_samples     = ncol(fam_x_samp)
+    ) %>%
+        mutate(PrimerSet     = ps_label,
+               rel_abundance = 100 * reads / sum(reads)) %>%
+        arrange(desc(reads))
+}
+
+comp1 <- family_composition(pk1, "PS1")
+comp2 <- family_composition(pk2, "PS2")
+comp  <- bind_rows(comp1, comp2)
+
+# taxonomic breadth (PK-specific)
+breadth <- comp %>% group_by(PrimerSet) %>%
+    summarise(n_families = n_distinct(Family),
+              n_asvs = sum(n_asvs),
+              total_reads = sum(reads), .groups = "drop")
+rr_print(breadth)
+```
+
+```{r ranked-prey, include=FALSE}
+# Ranked prey table (write full; the top slice is what the manuscript quotes).
+ranked <- comp %>%
+    group_by(PrimerSet) %>%
+    mutate(rank = row_number()) %>%
+    ungroup() %>%
+    select(PrimerSet, rank, Family, Order, reads, rel_abundance, n_asvs,
+           prevalence, n_samples)
+write_table(as.data.frame(ranked), STAGE, "ranked_prey_families.csv")
+write_table(as.data.frame(breadth), STAGE, "pk_diet_breadth.csv")
+
+top10 <- ranked %>% group_by(PrimerSet) %>% slice_head(n = 10) %>% ungroup()
+
+chiro <- comp %>% filter(Family == "Chironomidae") %>%
+    select(PrimerSet, reads, rel_abundance)
+rr_print(chiro)
+
+tag_finding(STAGE, "13.1-chironomidae-dominance", "verified-by-execution",
+    sprintf("Chironomidae is the top prey family of P. kingsleyae in both primer sets (PS1 %.1f%%, PS2 %.1f%% of assigned reads).",
+            chiro$rel_abundance[chiro$PrimerSet == "PS1"],
+            chiro$rel_abundance[chiro$PrimerSet == "PS2"]))
+tag_finding(STAGE, "13.2-diet-breadth", "verified-by-execution",
+    sprintf("P. kingsleyae diet is taxonomically broad: %d prey families / %d ASVs (PS1) and %d / %d (PS2).",
+            breadth$n_families[breadth$PrimerSet == "PS1"], breadth$n_asvs[breadth$PrimerSet == "PS1"],
+            breadth$n_families[breadth$PrimerSet == "PS2"], breadth$n_asvs[breadth$PrimerSet == "PS2"]))
+```
+
+## Ranked prey families (top 10, *P. kingsleyae*)
+
+```{r ranked-prey-table}
+knitr::kable(top10, digits = 2,
+             caption = "Top 10 prey families of P. kingsleyae by read abundance, per primer set (non-rarefied). Full ranking in ranked_prey_families.csv.")
+```
+
+Taxonomic breadth (PK-specific):
+
+```{r breadth-table}
+knitr::kable(breadth, digits = 0, format.args = list(big.mark = ","),
+             caption = "P. kingsleyae prey breadth per primer set (families / ASVs / total assigned reads).")
+```
+
+## Whole-assemblage cross-check
+
+For traceability against the diagnostics report (and the figures cited in the
+inventory), we reproduce the whole-assemblage top families. These pool all 16
+mormyrid species, so they differ slightly from the PK-specific numbers above, but
+Chironomidae dominance is identical either way.
+
+```{r whole-assemblage, include=FALSE}
+wa_path <- file.path(RESULTS_ROOT, "assignment_diagnostics", "tables",
+                     "06_family_composition_comparison.csv")
+if (file.exists(wa_path)) {
+    wa <- read.csv(wa_path, stringsAsFactors = FALSE) %>%
+        mutate(PrimerSet = ifelse(grepl("1", PrimerSet), "PS1", "PS2")) %>%
+        group_by(PrimerSet) %>% slice_max(order_by = Total_Reads, n = 10) %>%
+        ungroup() %>% arrange(PrimerSet, desc(Total_Reads))
+    write_table(as.data.frame(wa), STAGE, "whole_assemblage_top_families.csv")
+} else {
+    wa <- NULL
+    rr_log("WARNING: whole-assemblage composition CSV not found; run diagnostics/02 first.")
+}
+```
+
+```{r whole-assemblage-table}
+if (!is.null(wa)) {
+    knitr::kable(wa, digits = 2,
+                 caption = "Whole-assemblage top-10 families (all species pooled), from assignment_diagnostics/06_family_composition_comparison.csv.")
+}
+```
+
+# Aquatic vs terrestrial: the allochthonous prey subsidy
+
+Every prey family is assigned a habitat via two **editable** lookups under
+`input_data/metadata/`: an order-level default (`prey_order_habitat.csv`) and a
+family-level override (`prey_family_habitat.csv`) for orders that are
+habitat-mixed (e.g. aquatic vs terrestrial Diptera). The resolved habitat is
+`coalesce(family override, order default)`. Vertebrate/plant/marine hits and
+parasitic worms are flagged `non_prey`/`uncertain` and **excluded** from the
+subsidy fraction (they are database misassignments or gut fauna, not diet).
+
+```{r habitat, include=FALSE}
+# Not public: prey habitat lookups (order- and family-level); available from the authors on request.
+ord_lu <- read.csv(file.path(root, "input_data/metadata/prey_order_habitat.csv"),
+                   stringsAsFactors = FALSE)
+fam_lu <- read.csv(file.path(root, "input_data/metadata/prey_family_habitat.csv"),
+                   stringsAsFactors = FALSE)
+
+comp_h <- comp %>%
+    left_join(fam_lu %>% select(Family, fam_habitat = habitat, fam_prey = prey_class),
+              by = "Family") %>%
+    left_join(ord_lu %>% select(Order, ord_habitat = habitat, ord_prey = prey_class),
+              by = "Order") %>%
+    mutate(habitat    = coalesce(fam_habitat, ord_habitat, "unknown"),
+           prey_class = coalesce(fam_prey, ord_prey, "uncertain"))
+
+# families that failed to resolve (should be none; logged so the lookup can be extended)
+unresolved <- comp_h %>% filter(habitat == "unknown") %>%
+    distinct(Family, Order) %>% arrange(Order, Family)
+if (nrow(unresolved) > 0) {
+    rr_log(sprintf("WARNING: %d prey families unresolved by habitat lookup:", nrow(unresolved)))
+    rr_print(unresolved)
+}
+
+write_table(as.data.frame(
+    comp_h %>% select(PrimerSet, Family, Order, reads, rel_abundance,
+                      habitat, prey_class) %>% arrange(PrimerSet, desc(reads))),
+    STAGE, "prey_habitat_classification.csv")
+
+# Subsidy: among plausible PREY, aquatic vs semi vs terrestrial.
+subsidy <- comp_h %>%
+    filter(prey_class == "prey",
+           habitat %in% c("aquatic", "semi_aquatic", "terrestrial")) %>%
+    group_by(PrimerSet, habitat) %>%
+    summarise(reads = sum(reads), .groups = "drop") %>%
+    group_by(PrimerSet) %>%
+    mutate(pct_of_prey = 100 * reads / sum(reads)) %>%
+    ungroup()
+
+subsidy_wide <- subsidy %>%
+    select(PrimerSet, habitat, pct_of_prey) %>%
+    pivot_wider(names_from = habitat, values_from = pct_of_prey,
+                values_fill = 0)
+# ensure all three habitat columns exist even if a category is absent in a set
+for (h in c("aquatic", "semi_aquatic", "terrestrial"))
+    if (!h %in% names(subsidy_wide)) subsidy_wide[[h]] <- 0
+subsidy_wide <- subsidy_wide %>%
+    mutate(terrestrial_plus_semi = terrestrial + semi_aquatic)
+
+# reads excluded (non-prey / marine / uncertain) for transparency
+total_reads_ps <- comp %>% group_by(PrimerSet) %>%
+    summarise(total_reads = sum(reads), .groups = "drop")
+excluded <- comp_h %>%
+    filter(!(prey_class == "prey" &
+             habitat %in% c("aquatic", "semi_aquatic", "terrestrial"))) %>%
+    group_by(PrimerSet) %>%
+    summarise(excluded_reads = sum(reads), .groups = "drop") %>%
+    left_join(total_reads_ps, by = "PrimerSet") %>%
+    mutate(pct_reads_excluded = 100 * excluded_reads / total_reads)
+
+write_table(as.data.frame(subsidy),      STAGE, "habitat_subsidy_long.csv")
+write_table(as.data.frame(subsidy_wide), STAGE, "habitat_subsidy_summary.csv")
+write_table(as.data.frame(excluded),     STAGE, "habitat_excluded_reads.csv")
+rr_print(subsidy_wide)
+
+tag_finding(STAGE, "13.3-terrestrial-subsidy", "inferred",
+    sprintf("Terrestrial/allochthonous prey account for %.1f%% (PS1) and %.1f%% (PS2) of plausible-prey reads (terrestrial only); with riparian/semi-aquatic prey included, %.1f%% / %.1f%%. Habitat calls rest on a curated order/family lookup.",
+            subsidy_wide$terrestrial[subsidy_wide$PrimerSet == "PS1"],
+            subsidy_wide$terrestrial[subsidy_wide$PrimerSet == "PS2"],
+            subsidy_wide$terrestrial_plus_semi[subsidy_wide$PrimerSet == "PS1"],
+            subsidy_wide$terrestrial_plus_semi[subsidy_wide$PrimerSet == "PS2"]))
+```
+
+```{r habitat-table}
+knitr::kable(subsidy_wide, digits = 1,
+             caption = "Prey-read composition by habitat (percent of plausible-prey reads; non-prey / marine excluded).")
+```
+
+# Notable / unusual prey taxa
+
+A short vignette of eye-catching taxa. Presence is scored **in P. kingsleyae
+specifically** (a family may be present in the whole assemblage but not in PK).
+Some carry caveats (e.g. horsehair worms are insect parasitoids that may enter
+the gut inside prey rather than as prey themselves).
+
+```{r unusual, include=FALSE}
+notable <- tibble::tribble(
+    ~Family,          ~common_name,
+    "Peripatidae",    "velvet worm (Onychophora)",
+    "Theraphosidae",  "tarantula",
+    "Pisauridae",     "fishing/nursery-web spider",
+    "Potamonautidae", "freshwater crab",
+    "Gecarcinucidae", "freshwater crab",
+    "Atyidae",        "freshwater shrimp",
+    "Palaemonidae",   "freshwater shrimp",
+    "Chordodidae",    "horsehair worm (Nematomorpha)",
+    "Petrosiidae",    "sponge (Porifera)",
+    "Hypsibiidae",    "tardigrade",
+    "Corydalidae",    "dobsonfly (Megaloptera)"
+)
+
+unusual <- comp_h %>%
+    filter(Family %in% notable$Family) %>%
+    select(PrimerSet, Family, Order, reads, n_asvs, prevalence, n_samples,
+           habitat, prey_class) %>%
+    left_join(notable, by = "Family") %>%
+    arrange(Family, PrimerSet)
+
+# annotate the interpretive caveat for likely non-diet taxa
+unusual <- unusual %>%
+    mutate(caveat = case_when(
+        Family == "Chordodidae"  ~ "insect parasitoid; may be gut fauna, not prey",
+        Family == "Petrosiidae"  ~ "Petrosiidae is marine; likely DB misassignment",
+        prey_class != "prey"     ~ "flagged non-prey / uncertain",
+        TRUE                     ~ ""))
+
+write_table(as.data.frame(unusual), STAGE, "unusual_prey_taxa.csv")
+```
+
+```{r unusual-table}
+knitr::kable(unusual, digits = 0,
+             caption = "Notable prey taxa detected in P. kingsleyae (ASV counts, prevalence, habitat, caveats).")
+```
+
+# QC composition barplot
+
+```{r qc-barplot, fig.width = 9, fig.height = 5}
+plot_df <- ranked %>%
+    group_by(PrimerSet) %>%
+    mutate(fam_lab = ifelse(rank <= 12, Family, "Other")) %>%
+    group_by(PrimerSet, fam_lab) %>%
+    summarise(rel = sum(rel_abundance), .groups = "drop")
+
+cols <- GLOBAL_FAMILY_COLORS[names(GLOBAL_FAMILY_COLORS) %in% plot_df$fam_lab]
+missing_lab <- setdiff(unique(plot_df$fam_lab), names(cols))
+if (length(missing_lab)) cols <- c(cols, setNames(scales::hue_pal()(length(missing_lab)), missing_lab))
+
+ggplot(plot_df, aes(x = PrimerSet, y = rel, fill = fam_lab)) +
+    geom_col() +
+    scale_fill_manual(values = cols, name = "Prey family") +
+    labs(x = NULL, y = "Percent of assigned reads",
+         title = "P. kingsleyae prey composition (top 12 families + Other)") +
+    theme_minimal(base_size = 12)
+```
+
+```{r close, include=FALSE}
+write_session_info(STAGE)
+close_log()
+```

@@ -1,0 +1,40 @@
+cff-version: 1.2.0
+message: "If you use this code, please cite the paper."
+title: "Code for: Electric signal polymorphism does not predict dietary niche partitioning in a weakly electric fish"
+type: software
+license: MIT
+repository-code: "https://github.com/msuefishlab/picq_etal_gut_content_2026"
+authors:
+  - family-names: "Picq"
+    given-names: "Sophie"
+  - family-names: "Gallant"
+    given-names: "Jason R."
+preferred-citation:
+  type: article
+  title: "Electric signal polymorphism does not predict dietary niche partitioning in a weakly electric fish"
+  year: 2026
+  authors:
+    - family-names: "Picq"
+      given-names: "Sophie"
+    - family-names: "Gorsuch"
+      given-names: "Rita"
+    - family-names: "Bills"
+      given-names: "Rosella"
+    - family-names: "Koenig"
+      given-names: "Lauren"
+    - family-names: "Ngoua Aba'a"
+      given-names: "Nestor"
+    - family-names: "Nzigou"
+      given-names: "Franck"
+    - family-names: "Mipounga"
+      given-names: "Hans Kevin"
+    - family-names: "Knobloch"
+      given-names: "Elise C."
+    - family-names: "Schmidt"
+      given-names: "Ray C."
+    - family-names: "Parkanzky"
+      given-names: "Emilie"
+    - family-names: "Benbow"
+      given-names: "M. Eric"
+    - family-names: "Gallant"
+      given-names: "Jason R."

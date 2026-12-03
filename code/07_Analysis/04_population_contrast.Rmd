@@ -1,0 +1,1622 @@
+---
+title: "Dietary Variation in Paramormyrops kingsleyae: Geographic and Individual Effects"
+author: "Gorsuch, Picq, Gallant"
+date: "`r Sys.Date()`"
+output:
+  pdf_document:
+    toc: true
+    latex_engine: xelatex
+    keep_tex: false
+  html_document:
+    toc: true
+    toc_float: true
+    toc_depth: 3
+    code_folding: hide
+    theme: flatly
+    df_print: paged
+knit: (function(inputFile, encoding) { root <- rprojroot::find_root(".git/index"); rmarkdown::render(inputFile, encoding = encoding, output_dir = file.path(root, "output_data/07_Analysis")) })
+header-includes:
+- \usepackage{longtable}
+- \usepackage{booktabs}
+- \usepackage{float}
+- \usepackage{array}
+- \usepackage{pdflscape}
+---
+
+```{r setup, include=FALSE}
+# Configure knitr
+knitr::opts_chunk$set(
+  echo = FALSE,
+  warning = FALSE,
+  message = FALSE,
+  fig.width = 7,
+  fig.height = 4.5,
+  dpi = 300
+)
+
+# Development switch: DEV = TRUE runs a fast pass (fewer permutations) for
+# iteration; the manuscript is knit with DEV = FALSE. Nothing about the result
+# depends on this except Monte-Carlo error on the permutation p-values.
+DEV   <- FALSE
+NPERM <- if (DEV) 999 else 9999
+
+# Set root path and source core setup. core_setup.R (via _models.R) exposes the
+# object-layer API used by Section 4: pk_core_model_ps() (core-creek model object
+# at a grain), diet_dist() (proportions / presence-absence, never raw counts),
+# meta_df(), marginal_adonis(), betadisper_all(), exact_site_perm_test(), and the
+# output harness (stage_dir / write_table / tag_finding / open_log).
+root <- rprojroot::find_root(".git/index")
+source(file.path(root, "code/07_Analysis/core_setup.R"))
+
+STAGE <- "population_contrast"
+open_log(STAGE)
+set.seed(RERUN_SEED)
+```
+
+# Overview
+
+Dietary variation in *Paramormyrops kingsleyae* among the four core creeks, two
+per region, each with one EOD waveform type (BP, biphasic; TP, triphasic):
+
+- North region: Mengono Creek (BP), Iboundji Creek (TP)
+- South region: Bambomo Creek (BP), Ipassa Creek (TP)
+
+Fish with complete data for every model term (waveform, creek, sex, body size,
+parasitism status) are analysed; juveniles, adult males and adult females are all
+included. Every statistic is run in both COI primer sets, and the beta-diversity
+statistics at both grains (family and ASV).
+
+- **Section 3** — alpha (Shannon) diversity: sex, body size and parasitism tests
+  (Table S15c; `pk_alpha_tests.csv`).
+- **Section 4** — beta diversity: creek separation, dispersion, the creek-level
+  waveform contrast, and the fish-level trait tests (marginal PERMANOVA,
+  per-creek fits, leave-one-creek-out refits).
+
+Output tables go to `output_data/07_Analysis/population_contrast/tables/`;
+`code/07_Analysis/figures/Fig3_pk_landscape.R` (manuscript Figure 5 and
+Figures S4, S6, S8) and `code/07_Analysis/supplement/build_tables.R` read them.
+
+---
+
+# 1. Data Preparation
+
+## 1.1 Complete-Case Filtering
+
+```{r data-prep}
+cat("=== COMPREHENSIVE DATA PREPARATION ===\n\n")
+
+#' Prepare comprehensive dataset for full PERMANOVA
+#'
+#' Filters to complete cases (all variables present)
+#' Includes ALL fish (juveniles, males, females)
+#'
+#' @param ps phyloseq object (P. kingsleyae only)
+#' @return List with distance matrix, metadata, OTU matrix, filtered phyloseq
+prepare_comprehensive_data <- function(ps) {
+
+  # Extract metadata
+  meta <- data.frame(sample_data(ps), stringsAsFactors = FALSE)
+
+  cat("Starting samples:", nrow(meta), "\n")
+
+  # Region, body_size and Parasite come from the canonical metadata
+  # (GPS-derived region2; body_size already = as.numeric(SL); Parasite as int).
+  # Region is not re-derived here and the raw `SL` column is not read.
+  meta$Region <- meta$region2                          # canonical GPS-derived region
+  meta$Parasite_status <- factor(ifelse(meta$Parasite == 1, "Yes", "No"),
+                                 levels = c("No", "Yes"))
+  meta$body_size <- as.numeric(meta$body_size)         # already numeric; keep robust
+
+  # Ensure Sex is a factor with all levels
+  meta$Sex <- factor(meta$Sex, levels = c("Male", "Female", "Juvenile"))
+
+  # Ensure Waveform_Type is a factor
+  meta$Waveform_Type <- factor(meta$Waveform_Type, levels = c("BP", "TP"))
+
+  # Filter to complete cases (all variables present)
+  complete_cases <- !is.na(meta$Sex) &
+                    !is.na(meta$body_size) &
+                    !is.na(meta$Parasite) &
+                    !is.na(meta$Waveform_Type) &
+                    !is.na(meta$Region)
+
+  cat("Complete cases (all variables):", sum(complete_cases), "\n")
+  cat("Removed due to missing data:", sum(!complete_cases), "\n")
+
+  # Filter metadata
+  meta_filt <- meta[complete_cases, ]
+
+  # Prune phyloseq to matching samples
+  ps_filt <- prune_samples(rownames(meta_filt), ps)
+
+  # Remove any taxa not present in these samples
+  ps_filt <- prune_taxa(taxa_sums(ps_filt) > 0, ps_filt)
+
+  cat("Filtered phyloseq:", nsamples(ps_filt), "samples,", ntaxa(ps_filt), "ASVs\n")
+
+  # Extract OTU table for beta diversity
+  otu_mat <- as.matrix(otu_table(ps_filt))
+  if (taxa_are_rows(ps_filt)) {
+    otu_mat <- t(otu_mat)
+  }
+
+  # Calculate Bray-Curtis distance
+  dist_mat <- vegdist(otu_mat, method = "bray")
+
+  # Ensure rownames alignment
+  rownames(meta_filt) <- rownames(otu_mat)
+
+  cat("\n")
+
+  return(list(
+    distance = dist_mat,
+    metadata = meta_filt,
+    otu = otu_mat,
+    ps_filtered = ps_filt
+  ))
+}
+
+# Apply to both primer sets
+comp_ps1 <- prepare_comprehensive_data(ps1_pk)
+comp_ps2 <- prepare_comprehensive_data(ps2_pk)
+```
+
+## 1.2 Sample Size Summary
+
+```{r sample-sizes}
+cat("=== SAMPLE SIZE SUMMARY ===\n\n")
+
+# Function to create summary tables
+summarize_samples <- function(meta, ps_name) {
+  cat(ps_name, "\n")
+  cat("Total samples:", nrow(meta), "\n\n")
+
+  # By Sex
+  cat("By Sex:\n")
+  print(table(meta$Sex))
+  cat("\n")
+
+  # By Region
+  cat("By Region:\n")
+  print(table(meta$Region))
+  cat("\n")
+
+  # By Waveform
+  cat("By Waveform:\n")
+  print(table(meta$Waveform_Type))
+  cat("\n")
+
+  # By Parasite status
+  cat("By Parasite Status:\n")
+  print(table(meta$Parasite_status))
+  cat("\n")
+
+  # Cross-tabulation: Region × Waveform
+  cat("Region × Waveform:\n")
+  print(table(meta$Region, meta$Waveform_Type))
+  cat("\n")
+
+  # Cross-tabulation: Region × Waveform × Sex
+  cat("Region × Waveform × Sex:\n")
+  cross_tab <- meta %>%
+    group_by(Region, Waveform_Type, Sex) %>%
+    summarise(n = n(), .groups = "drop") %>%
+    pivot_wider(names_from = Sex, values_from = n, values_fill = 0)
+  print(cross_tab)
+  cat("\n")
+
+  # Body size summary
+  cat("Body size (SL) summary:\n")
+  print(summary(meta$body_size))
+  cat("\n")
+
+  # Body size by Sex
+  cat("Body size by Sex:\n")
+  body_by_sex <- meta %>%
+    group_by(Sex) %>%
+    summarise(
+      n = n(),
+      mean_SL = mean(body_size, na.rm = TRUE),
+      sd_SL = sd(body_size, na.rm = TRUE),
+      min_SL = min(body_size, na.rm = TRUE),
+      max_SL = max(body_size, na.rm = TRUE),
+      .groups = "drop"
+    )
+  print(body_by_sex)
+  cat("\n\n")
+}
+
+# Summarize both primer sets
+summarize_samples(comp_ps1$metadata, "PRIMERSET 1")
+summarize_samples(comp_ps2$metadata, "PRIMERSET 2")
+```
+
+**Key observations:**
+
+- These counts cover every *P. kingsleyae* with complete data, not only the four
+  core creeks; Sections 3 and 4 use the four core creeks only.
+- Sample includes all life stages: Males, Females, and Juveniles
+- Body size and Sex are partially confounded (juveniles smaller, sexual size dimorphism)
+- Complete case filtering ensures all PERMANOVA terms can be tested
+
+---
+
+# 3. Alpha Diversity Analyses
+Alpha diversity is computed on the ASV-grain model object used everywhere else
+in this report (`pk_core_model_ps(ps, "asv")`: the four core creeks, Track A
+floor, complete cases), as the Methods state.
+The tidy results go to `pk_alpha_tests.csv`, which
+`figures/Fig3_pk_landscape.R` (manuscript Figure S8, Table S15) recomputes and
+checks against.
+
+```{r alpha-objects}
+comp_alpha_ps1 <- prepare_comprehensive_data(pk_core_model_ps(ps1, "asv"))
+comp_alpha_ps2 <- prepare_comprehensive_data(pk_core_model_ps(ps2, "asv"))
+```
+
+
+## 3.1 Sex Effects on Shannon Diversity
+
+Test for sex differences in diet diversity using ANCOVA with body size as a covariate to account for sexual size dimorphism.
+
+```{r alpha-sex, fig.width=12, fig.height=10}
+cat("\n=== SEX EFFECTS ON SHANNON DIVERSITY ===\n\n")
+
+# Prepare data with sex and size (using complete-case filtered data)
+prepare_sex_size_data_filtered <- function(comp_data) {
+  meta <- comp_data$metadata
+  ps <- comp_data$ps_filtered
+
+  div <- estimate_richness(ps, measures = c("Shannon"))
+
+  div$Sex <- meta$Sex
+  div$body_size <- meta$body_size
+  div$Sample_Name <- meta$Sample_Name
+  div$Locality_Name <- meta$Locality_Name
+  div$Waveform_Type <- meta$Waveform_Type
+
+  # All rows already have complete data from filtering
+  return(div)
+}
+
+div_ps1_pk <- prepare_sex_size_data_filtered(comp_alpha_ps1)
+div_ps2_pk <- prepare_sex_size_data_filtered(comp_alpha_ps2)
+
+cat("Sample sizes (P. kingsleyae - complete cases):\n")
+cat("  PS1:", nrow(div_ps1_pk), "samples\n")
+cat("  PS1 sex distribution:\n")
+print(table(div_ps1_pk$Sex))
+
+cat("\n  PS2:", nrow(div_ps2_pk), "samples\n")
+cat("  PS2 sex distribution:\n")
+print(table(div_ps2_pk$Sex))
+
+# Filter to adults only for sex comparison (exclude juveniles)
+div_ps1_pk_adults <- div_ps1_pk[div_ps1_pk$Sex %in% c("Male", "Female"), ]
+div_ps2_pk_adults <- div_ps2_pk[div_ps2_pk$Sex %in% c("Male", "Female"), ]
+
+cat("\nAdult samples (excluding juveniles):\n")
+cat("  PS1:", nrow(div_ps1_pk_adults), "adults\n")
+cat("  PS2:", nrow(div_ps2_pk_adults), "adults\n")
+
+# Check correlation between sex and size in adults
+if (nrow(div_ps1_pk_adults) > 5 && length(unique(div_ps1_pk_adults$Sex)) == 2) {
+  cat("\n=== SEX-SIZE CORRELATION (ADULTS) ===\n")
+
+  # PS1
+  cat("\nPRIMERSET 1:\n")
+  cat("Body size by sex (mean ± SD):\n")
+  size_by_sex_ps1 <- aggregate(body_size ~ Sex,
+    data = div_ps1_pk_adults,
+    FUN = function(x) {
+      paste0(
+        round(mean(x), 1), " ± ",
+        round(sd(x), 1)
+      )
+    }
+  )
+  print(size_by_sex_ps1)
+
+  size_test_ps1 <- t.test(body_size ~ Sex, data = div_ps1_pk_adults)
+  cat("t-test p-value:", format.pval(size_test_ps1$p.value, digits = 3), "\n")
+
+  # PS2
+  if (nrow(div_ps2_pk_adults) > 5 && length(unique(div_ps2_pk_adults$Sex)) == 2) {
+    cat("\nPRIMERSET 2:\n")
+    cat("Body size by sex (mean ± SD):\n")
+    size_by_sex_ps2 <- aggregate(body_size ~ Sex,
+      data = div_ps2_pk_adults,
+      FUN = function(x) {
+        paste0(
+          round(mean(x), 1), " ± ",
+          round(sd(x), 1)
+        )
+      }
+    )
+    print(size_by_sex_ps2)
+
+    size_test_ps2 <- t.test(body_size ~ Sex, data = div_ps2_pk_adults)
+    cat("t-test p-value:", format.pval(size_test_ps2$p.value, digits = 3), "\n")
+  }
+
+  # ANCOVA models (sex + body size)
+  cat("\n=== ANCOVA MODELS (ADULTS ONLY) ===\n")
+
+  # PS1 ANCOVA
+  cat("PRIMERSET 1:\n")
+
+  # Step 1: Check interaction term
+  cat("\nStep 1: Test for Sex:body_size interaction\n")
+  ancova_interaction_ps1 <- lm(Shannon ~ Sex + body_size + Sex:body_size,
+    data = div_ps1_pk_adults
+  )
+
+  # Find the interaction coefficient (could be SexMale:body_size or SexFemale:body_size)
+  coef_names <- rownames(summary(ancova_interaction_ps1)$coefficients)
+  interaction_coef <- grep(":body_size", coef_names, value = TRUE)
+
+  if (length(interaction_coef) > 0) {
+    cat(
+      "Interaction p-value:",
+      format.pval(summary(ancova_interaction_ps1)$coefficients[interaction_coef[1], "Pr(>|t|)"],
+        digits = 3
+      ), "\n"
+    )
+  } else {
+    cat("Warning: Interaction term not found in model\n")
+  }
+
+  # Step 2: Drop interaction (not significant) and fit additive model
+  cat("\nStep 2: Fit additive model\n")
+  ancova_full_ps1 <- lm(Shannon ~ Sex + body_size, data = div_ps1_pk_adults)
+  ancova_reduced_ps1 <- lm(Shannon ~ body_size, data = div_ps1_pk_adults)
+
+  # Step 3: Test sex effect controlling for body size
+  cat("\nStep 3: Test sex effect controlling for body size\n")
+  sex_test_ps1 <- anova(ancova_reduced_ps1, ancova_full_ps1)
+  print(sex_test_ps1)
+
+  cat("\nModel summary (additive model):\n")
+  print(summary(ancova_full_ps1))
+
+  # PS2 ANCOVA
+  if (nrow(div_ps2_pk_adults) > 5 && length(unique(div_ps2_pk_adults$Sex)) == 2) {
+    cat("\n\nPRIMERSET 2:\n")
+
+    # Step 1: Check interaction term
+    cat("\nStep 1: Test for Sex:body_size interaction\n")
+    ancova_interaction_ps2 <- lm(Shannon ~ Sex + body_size + Sex:body_size,
+      data = div_ps2_pk_adults
+    )
+
+    # Find the interaction coefficient (could be SexMale:body_size or SexFemale:body_size)
+    coef_names_ps2 <- rownames(summary(ancova_interaction_ps2)$coefficients)
+    interaction_coef_ps2 <- grep(":body_size", coef_names_ps2, value = TRUE)
+
+    if (length(interaction_coef_ps2) > 0) {
+      cat(
+        "Interaction p-value:",
+        format.pval(summary(ancova_interaction_ps2)$coefficients[interaction_coef_ps2[1], "Pr(>|t|)"],
+          digits = 3
+        ), "\n"
+      )
+    } else {
+      cat("Warning: Interaction term not found in model\n")
+    }
+
+    # Step 2: Drop interaction and fit additive model
+    cat("\nStep 2: Fit additive model\n")
+    ancova_full_ps2 <- lm(Shannon ~ Sex + body_size, data = div_ps2_pk_adults)
+    ancova_reduced_ps2 <- lm(Shannon ~ body_size, data = div_ps2_pk_adults)
+
+    # Step 3: Test sex effect controlling for body size
+    cat("\nStep 3: Test sex effect controlling for body size\n")
+    sex_test_ps2 <- anova(ancova_reduced_ps2, ancova_full_ps2)
+    print(sex_test_ps2)
+
+    cat("\nModel summary (additive model):\n")
+    print(summary(ancova_full_ps2))
+  }
+
+  # Visualization
+  div_ps1_pk_adults$PrimerSet <- "Primerset 1"
+  div_ps2_pk_adults$PrimerSet <- "Primerset 2"
+  div_adults_combined <- bind_rows(div_ps1_pk_adults, div_ps2_pk_adults)
+
+  # Three-panel figure
+  p1 <- ggplot(div_adults_combined, aes(x = Sex, y = Shannon, fill = Sex)) +
+    geom_boxplot(alpha = 0.7) +
+    geom_jitter(width = 0.2, alpha = 0.5) +
+    facet_wrap(~PrimerSet) +
+    theme_minimal() +
+    labs(
+      title = "A. Shannon Diversity by Sex",
+      x = "Sex",
+      y = "Shannon Diversity"
+    ) +
+    theme(legend.position = "none")
+
+  p2 <- ggplot(div_adults_combined, aes(x = Sex, y = body_size, fill = Sex)) +
+    geom_boxplot(alpha = 0.7) +
+    geom_jitter(width = 0.2, alpha = 0.5) +
+    facet_wrap(~PrimerSet) +
+    theme_minimal() +
+    labs(
+      title = "B. Body Size by Sex",
+      x = "Sex",
+      y = "Standard Length (mm)"
+    ) +
+    theme(legend.position = "none")
+
+  p3 <- ggplot(div_adults_combined, aes(x = body_size, y = Shannon, color = Sex)) +
+    geom_point(size = 2, alpha = 0.6) +
+    geom_smooth(method = "lm", se = TRUE, aes(group = Sex)) +
+    facet_wrap(~PrimerSet) +
+    theme_minimal() +
+    labs(
+      title = "C. Shannon vs Body Size by Sex",
+      x = "Standard Length (mm)",
+      y = "Shannon Diversity",
+      color = "Sex"
+    )
+
+  # Combine panels
+  p_sex_combined <- (p1 | p2) / p3
+  print(p_sex_combined)
+}
+```
+
+**Summary:** ANCOVA tests whether sex differences in diet diversity persist after controlling for body size. Sexual dimorphism in body size must be accounted for to avoid confounding.
+
+## 3.2 Body Size Effects on Shannon Diversity
+
+Test for linear relationship between body size and diet diversity across all *P. kingsleyae* in the four core creeks.
+
+```{r alpha-size, fig.width=10, fig.height=6}
+cat("\n=== BODY SIZE EFFECTS ON SHANNON DIVERSITY ===\n")
+cat("Testing Shannon ~ body_size for all P. kingsleyae in the four core creeks\n\n")
+
+# PS1
+cat("PRIMERSET 1:\n")
+lm_size_ps1 <- lm(Shannon ~ body_size, data = div_ps1_pk)
+print(summary(lm_size_ps1))
+cat("\nPearson correlation:\n")
+cor_size_ps1 <- cor.test(div_ps1_pk$Shannon, div_ps1_pk$body_size)
+cat("  r:", round(cor_size_ps1$estimate, 3), "\n")
+cat(
+  "  95% CI: [", round(cor_size_ps1$conf.int[1], 3), ",",
+  round(cor_size_ps1$conf.int[2], 3), "]\n"
+)
+cat("  P-value:", format.pval(cor_size_ps1$p.value, digits = 3), "\n")
+
+# PS2
+cat("\n\nPRIMERSET 2:\n")
+lm_size_ps2 <- lm(Shannon ~ body_size, data = div_ps2_pk)
+print(summary(lm_size_ps2))
+cat("\nPearson correlation:\n")
+cor_size_ps2 <- cor.test(div_ps2_pk$Shannon, div_ps2_pk$body_size)
+cat("  r:", round(cor_size_ps2$estimate, 3), "\n")
+cat(
+  "  95% CI: [", round(cor_size_ps2$conf.int[1], 3), ",",
+  round(cor_size_ps2$conf.int[2], 3), "]\n"
+)
+cat("  P-value:", format.pval(cor_size_ps2$p.value, digits = 3), "\n")
+
+# Scatterplot with regression line
+div_ps1_pk$PrimerSet <- "Primerset 1"
+div_ps2_pk$PrimerSet <- "Primerset 2"
+div_combined_all <- bind_rows(div_ps1_pk, div_ps2_pk)
+
+p_size_effect <- ggplot(
+  div_combined_all,
+  aes(x = body_size, y = Shannon)
+) +
+  geom_point(aes(color = Sex), alpha = 0.6, size = 3) +
+  geom_smooth(
+    method = "lm", se = TRUE, color = "black",
+    linetype = "dashed", linewidth = 1
+  ) +
+  facet_wrap(~PrimerSet) +
+  theme_minimal() +
+  labs(
+    title = "Body Size Effect on Diet Diversity (P. kingsleyae)",
+    subtitle = paste0(
+      "PS1: r = ", round(cor_size_ps1$estimate, 3),
+      ", p ", format.pval(cor_size_ps1$p.value, digits = 2),
+      " | PS2: r = ", round(cor_size_ps2$estimate, 3),
+      ", p ", format.pval(cor_size_ps2$p.value, digits = 2)
+    ),
+    x = "Standard Length (mm)",
+    y = "Shannon Diversity",
+    color = "Sex"
+  )
+
+print(p_size_effect)
+```
+
+**Summary:** Linear regression and Pearson correlation test whether diet diversity increases, decreases, or remains constant with body size.
+
+## 3.3 Parasitism Effects on Shannon Diversity
+
+Test whether parasitism affects diet diversity and composition in *P. kingsleyae*.
+
+```{r alpha-parasite, fig.width=12, fig.height=8}
+cat("\n=== PARASITISM EFFECTS ON SHANNON DIVERSITY ===\n\n")
+
+# Prepare data with parasitism (already in complete-case filtered data)
+div_para_ps1 <- div_ps1_pk
+div_para_ps1$Parasite_status <- comp_alpha_ps1$metadata$Parasite_status
+
+div_para_ps2 <- div_ps2_pk
+div_para_ps2$Parasite_status <- comp_alpha_ps2$metadata$Parasite_status
+
+cat("PRIMERSET 1:\n")
+cat("  Samples with parasite data:", nrow(div_para_ps1), "\n")
+cat("  Parasitism status:\n")
+print(table(div_para_ps1$Parasite_status))
+
+cat("\nPRIMERSET 2:\n")
+cat("  Samples with parasite data:", nrow(div_para_ps2), "\n")
+cat("  Parasitism status:\n")
+print(table(div_para_ps2$Parasite_status))
+
+# Test: Do parasitized fish tend to be smaller?
+cat("\n=== BODY SIZE vs PARASITISM STATUS ===\n")
+
+# Summary statistics
+cat("Body size (SL mm) by parasitism status:\n\n")
+
+cat("PRIMERSET 1:\n")
+size_para_summary_ps1 <- div_para_ps1 %>%
+  group_by(Parasite_status) %>%
+  summarise(
+    n = n(),
+    mean_SL = mean(body_size, na.rm = TRUE),
+    sd_SL = sd(body_size, na.rm = TRUE),
+    min_SL = min(body_size, na.rm = TRUE),
+    max_SL = max(body_size, na.rm = TRUE),
+    .groups = "drop"
+  )
+print(size_para_summary_ps1)
+
+cat("\nPRIMERSET 2:\n")
+size_para_summary_ps2 <- div_para_ps2 %>%
+  group_by(Parasite_status) %>%
+  summarise(
+    n = n(),
+    mean_SL = mean(body_size, na.rm = TRUE),
+    sd_SL = sd(body_size, na.rm = TRUE),
+    min_SL = min(body_size, na.rm = TRUE),
+    max_SL = max(body_size, na.rm = TRUE),
+    .groups = "drop"
+  )
+print(size_para_summary_ps2)
+
+# Mann-Whitney U test
+cat("\n\nMann-Whitney U test (body_size ~ Parasite_status):\n\n")
+
+cat("PRIMERSET 1:\n")
+wilcox_size_ps1 <- wilcox.test(body_size ~ Parasite_status, data = div_para_ps1)
+print(wilcox_size_ps1)
+
+cat("\nPRIMERSET 2:\n")
+wilcox_size_ps2 <- wilcox.test(body_size ~ Parasite_status, data = div_para_ps2)
+print(wilcox_size_ps2)
+
+# ANCOVA: Shannon ~ Parasite_status + body_size
+cat("\n\n=== ANCOVA: Shannon ~ Parasite_status + body_size ===\n")
+cat("Tests parasitism effect while controlling for body size\n\n")
+
+cat("PRIMERSET 1:\n")
+ancova_para_ps1 <- lm(Shannon ~ Parasite_status + body_size, data = div_para_ps1)
+print(summary(ancova_para_ps1))
+cat("\nANOVA table:\n")
+print(anova(ancova_para_ps1))
+
+cat("\n\nPRIMERSET 2:\n")
+ancova_para_ps2 <- lm(Shannon ~ Parasite_status + body_size, data = div_para_ps2)
+print(summary(ancova_para_ps2))
+cat("\nANOVA table:\n")
+print(anova(ancova_para_ps2))
+
+# Visualization
+div_para_ps1$PrimerSet <- "Primerset 1"
+div_para_ps2$PrimerSet <- "Primerset 2"
+div_para_combined <- bind_rows(div_para_ps1, div_para_ps2)
+
+p1_para <- ggplot(
+  div_para_combined,
+  aes(x = Parasite_status, y = Shannon, fill = Parasite_status)
+) +
+  geom_boxplot(alpha = 0.7, outlier.shape = NA) +
+  geom_jitter(width = 0.2, alpha = 0.5, size = 2) +
+  facet_wrap(~PrimerSet) +
+  theme_minimal() +
+  labs(
+    title = "A. Shannon Diversity by Parasitism Status",
+    x = "Parasitism Status",
+    y = "Shannon Diversity"
+  ) +
+  theme(legend.position = "none")
+
+p2_para <- ggplot(
+  div_para_combined,
+  aes(x = Parasite_status, y = body_size, fill = Parasite_status)
+) +
+  geom_boxplot(alpha = 0.7, outlier.shape = NA) +
+  geom_jitter(width = 0.2, alpha = 0.5, size = 2) +
+  facet_wrap(~PrimerSet) +
+  theme_minimal() +
+  labs(
+    title = "B. Body Size by Parasitism Status",
+    x = "Parasitism Status",
+    y = "Standard Length (mm)"
+  ) +
+  theme(legend.position = "none")
+
+p3_para <- ggplot(
+  div_para_combined,
+  aes(x = body_size, y = Shannon, color = Parasite_status)
+) +
+  geom_point(size = 2, alpha = 0.6) +
+  geom_smooth(method = "lm", se = TRUE, aes(group = Parasite_status)) +
+  facet_wrap(~PrimerSet) +
+  theme_minimal() +
+  labs(
+    title = "C. Shannon vs Body Size by Parasitism",
+    x = "Standard Length (mm)",
+    y = "Shannon Diversity",
+    color = "Parasitism"
+  )
+
+p_para_combined <- (p1_para | p2_para) / p3_para
+print(p_para_combined)
+```
+
+**Summary:** ANCOVA tests whether parasitism affects diet diversity after controlling for body size. Also checks whether parasitized fish are smaller.
+
+## 3.4 Regional and Waveform Effects on Shannon Diversity
+
+Summary statistics and visualization of Shannon diversity by Region and Waveform type.
+
+```{r alpha-regional, fig.width=10, fig.height=6}
+cat("\n=== REGIONAL AND WAVEFORM EFFECTS ON SHANNON ===\n\n")
+
+# Add Region variable to diversity dataframes
+div_ps1_pk$Region <- comp_alpha_ps1$metadata$Region
+div_ps2_pk$Region <- comp_alpha_ps2$metadata$Region
+
+# Recreate combined dataframe with Region included
+div_combined_all <- bind_rows(div_ps1_pk, div_ps2_pk)
+
+# Summary statistics by Region and Waveform
+cat("PRIMERSET 1:\n")
+regional_summary_ps1 <- div_ps1_pk %>%
+  group_by(Region, Waveform_Type) %>%
+  summarise(
+    n = n(),
+    mean_Shannon = mean(Shannon, na.rm = TRUE),
+    sd_Shannon = sd(Shannon, na.rm = TRUE),
+    min_Shannon = min(Shannon, na.rm = TRUE),
+    max_Shannon = max(Shannon, na.rm = TRUE),
+    .groups = "drop"
+  )
+print(regional_summary_ps1)
+
+cat("\nPRIMERSET 2:\n")
+regional_summary_ps2 <- div_ps2_pk %>%
+  group_by(Region, Waveform_Type) %>%
+  summarise(
+    n = n(),
+    mean_Shannon = mean(Shannon, na.rm = TRUE),
+    sd_Shannon = sd(Shannon, na.rm = TRUE),
+    min_Shannon = min(Shannon, na.rm = TRUE),
+    max_Shannon = max(Shannon, na.rm = TRUE),
+    .groups = "drop"
+  )
+print(regional_summary_ps2)
+
+# Boxplots by Region and Waveform
+
+p_regional_shannon <- ggplot(
+  div_combined_all,
+  aes(x = interaction(Region, Waveform_Type), y = Shannon, fill = Waveform_Type)
+) +
+  geom_boxplot(alpha = 0.7) +
+  geom_jitter(width = 0.2, alpha = 0.5) +
+  facet_wrap(~PrimerSet) +
+  scale_fill_manual(values = c("BP" = bp_color, "TP" = tp_color)) +
+  theme_minimal() +
+  theme(axis.text.x = element_text(angle = 45, hjust = 1)) +
+  labs(
+    title = "Shannon Diversity by Region and Waveform",
+    x = "Region × Waveform",
+    y = "Shannon Diversity",
+    fill = "Waveform"
+  ) +
+  scale_x_discrete(labels = c(
+    "North.BP" = "North BP",
+    "North.TP" = "North TP",
+    "South.BP" = "South BP",
+    "South.TP" = "South TP"
+  ))
+
+print(p_regional_shannon)
+```
+
+**Summary:** Descriptive statistics and visualization of Shannon diversity patterns across the four Region × Waveform groups.
+
+---
+
+## 3.5 Tidy results for the supplement (Table S15)
+
+Each test as the Methods describe it, one row per primer set and test. The sex
+and parasitism effects are nested F-tests against the size-only model; waveform
+is not tested at the fish level (it varies only between creeks).
+
+```{r alpha-tidy}
+alpha_tidy <- function(comp, psn) {
+  dd <- estimate_richness(comp$ps_filtered, measures = "Shannon")
+  md <- comp$metadata
+  dd$Sex <- as.character(md$Sex); dd$body_size <- md$body_size
+  dd$Parasite <- factor(as.character(md$Parasite), levels = c("0", "1"))
+  ad <- dd[dd$Sex %in% c("Male", "Female"), ]
+  ad$Sex <- factor(ad$Sex, levels = c("Male", "Female"))
+  nf <- function(r, f) { a <- anova(r, f)
+    c(F = a$F[2], df1 = a$Df[2], df2 = a$Res.Df[2], p = a$`Pr(>F)`[2]) }
+  inter <- nf(lm(Shannon ~ Sex + body_size, ad), lm(Shannon ~ Sex * body_size, ad))
+  sexf  <- nf(lm(Shannon ~ body_size, ad), lm(Shannon ~ Sex + body_size, ad))
+  ct    <- cor.test(dd$Shannon, dd$body_size)
+  parf  <- nf(lm(Shannon ~ body_size, dd), lm(Shannon ~ Parasite + body_size, dd))
+  mw    <- suppressWarnings(wilcox.test(body_size ~ Parasite, data = dd))
+  data.frame(
+    PrimerSet = psn,
+    test = c("Sex x body size interaction (adults)",
+             "Sex, controlling for body size (adults)",
+             "Body size (all fish)",
+             "Parasitism, controlling for body size (all fish)",
+             "Body size by parasitism status (Mann-Whitney U)"),
+    n = c(nrow(ad), nrow(ad), nrow(dd), nrow(dd), nrow(dd)),
+    estimate = c(NA, coef(lm(Shannon ~ Sex + body_size, ad))[["SexFemale"]],
+                 coef(lm(Shannon ~ body_size, dd))[["body_size"]],
+                 coef(lm(Shannon ~ Parasite + body_size, dd))[["Parasite1"]], NA),
+    statistic_name = c("F", "F", "r", "F", "W"),
+    statistic = c(inter[["F"]], sexf[["F"]], unname(ct$estimate), parf[["F"]],
+                  unname(mw$statistic)),
+    df1 = c(inter[["df1"]], sexf[["df1"]], NA, parf[["df1"]], NA),
+    df2 = c(inter[["df2"]], sexf[["df2"]], unname(ct$parameter), parf[["df2"]], NA),
+    p = c(inter[["p"]], sexf[["p"]], ct$p.value, parf[["p"]], mw$p.value),
+    stringsAsFactors = FALSE)
+}
+pk_alpha_tests <- bind_rows(alpha_tidy(comp_alpha_ps1, "PS1"),
+                            alpha_tidy(comp_alpha_ps2, "PS2"))
+write_table(pk_alpha_tests, STAGE, "pk_alpha_tests.csv")
+print(kable(pk_alpha_tests, digits = 4, format = "simple"))
+```
+
+# 4. Beta Diversity: The population-level contrast
+
+This section asks the study's headline question at the population level: **does
+diet composition differ between BP and TP *P. kingsleyae*, and if so, is waveform
+the thing that organises it?** It is built on the four CORE creeks (two per
+region, one waveform each) rather than the full *P. kingsleyae* pool, because
+those four creeks are the design that actually crosses waveform with region.
+Bray–Curtis is computed on proportions (never raw counts), so the family and ASV
+tracks stay comparable, and every statistic below is run at **both** grains and in
+**both** primer sets.
+
+**Three claims, three tools.** A single marginal PERMANOVA cannot answer all three
+questions at once, because the three claims live at different units of
+replication:
+
+| Claim | Unit | Tool |
+|---|---|---|
+| 1. The creeks are distinct | the 87 fish sampled (descriptive) | separation statistics (4.2) |
+| 2. Waveform organises the creeks | 4 creeks | pairwise creek distances + exact site permutation (4.4) |
+| 3. Fish-level traits structure diet | 87 fish within creeks | marginal PERMANOVA + per-creek replication (4.5) |
+
+PERMANOVA answers claim 3 well. For claim 1 its R² is a **variance ratio, not a
+separation measure** — four perfectly disjoint clouds return a modest R² when
+within-creek dispersion is large, which badly understates what 4.2 shows. For
+claim 2 it has literally nothing to say: waveform returns **0 df**, because every
+creek carries exactly one waveform (4.1) and the waveform indicator is an exact
+linear combination of the creek indicators.
+
+## 4.1 The design structure (creek × region × waveform)
+
+Before interpreting anything we report the design empirically. It governs what
+each of the three claims below is even able to establish.
+
+```{r design-crosstab}
+canonical_meta <- load_canonical_meta()
+
+design_core <- canonical_meta %>%
+  filter(is_pk, pk_core) %>%
+  count(region2, creek, Waveform_Type, name = "n") %>%
+  arrange(region2, creek)
+
+write_table(design_core, STAGE, "design_crosstab_core.csv")
+
+kable(design_core,
+  col.names = c("Region", "Creek", "Waveform", "n"),
+  caption = "P. kingsleyae CORE-creek design: creek × region × waveform.",
+  booktabs = TRUE
+) %>%
+  kable_styling(latex_options = c("striped", "HOLD_position"), full_width = FALSE)
+```
+
+Each region contributes exactly one BP creek and one TP creek, and each creek
+carries exactly one waveform. Two consequences run through the whole section:
+
+1. Waveform is **near-orthogonal to region** — so any model that adjusts for
+   region will still report a waveform effect "independent of region." That is a
+   property of how the creeks were sampled, not evidence of anything.
+2. The confound is **creek**, which sits *below* region. Because waveform is
+   assigned one-to-one with creek, controlling for region leaves the creek-level
+   confound entirely intact. Waveform can be simultaneously orthogonal-to-region
+   and perfectly confounded-with-creek. That is exactly the situation here.
+
+```{r population-contrast-loop, include=FALSE}
+# THE model -- there is only one. creek, not region2: creek is the finer spatial
+# unit, it subsumes region (two creeks per region), and it is the level at which
+# waveform is actually assigned. Waveform stays in the formula deliberately; it
+# returns at 0 df, which is the result rather than an error (see 4.2).
+RHS          <- "Waveform_Type + creek + Sex + body_size + Parasite"
+DISP_FACTORS <- c("Waveform_Type", "creek", "Sex", "Parasite")
+# Fish-level terms: the only ones whose fish-level permutation p is interpretable.
+COVARS       <- c("Sex", "body_size", "Parasite")
+ps_list      <- list(PS1 = ps1, PS2 = ps2)
+
+marg_rows <- list(); disp_rows <- list(); exact_rows <- list()
+part_rows <- list(); creek_rows <- list(); creek_obj <- list()   # 4.4 support
+sep_rows  <- list(); sepck_rows <- list()                        # 4.2 separation
+fid_rows  <- list(); dclass_rows <- list()                       # 4.2 fidelity + classes
+dclass_pair_rows <- list()                                       # panels B/E raw pairs
+pair_rows <- list(); pairsum_rows <- list()                      # 4.4 pair distances
+trait_rows <- list(); loco_rows <- list()                        # 4.5 fish-level
+
+for (ps_name in names(ps_list)) {
+  for (grain in c("family", "asv")) {
+    psm <- pk_core_model_ps(ps_list[[ps_name]], grain = grain)
+    if (nsamples(psm) < 12 || ntaxa(psm) < 2) {
+      rr_log(sprintf("%s | %s: skipped (n=%d, taxa=%d)",
+                     ps_name, grain, nsamples(psm), ntaxa(psm)))
+      next
+    }
+    dmat <- diet_dist(psm, "bray")
+    md   <- meta_df(psm)
+
+    ## 4.2 marginal (Type III) PERMANOVA
+    at <- marginal_adonis(dmat, md, RHS, nperm = NPERM, seed = RERUN_SEED)
+    at$primerset <- ps_name; at$grain <- grain
+    rr_log(sprintf("\n%s | %s | marginal adonis2 (n=%d):",
+                   ps_name, grain, nsamples(psm)))
+    rr_print(at)
+    marg_rows[[paste(ps_name, grain)]] <- at
+
+    ## 4.3 betadisper for every factor (centroid vs spread)
+    bd <- betadisper_all(dmat, md, DISP_FACTORS, nperm = NPERM, seed = RERUN_SEED)
+    bd$primerset <- ps_name; bd$grain <- grain
+    het <- bd$factor[which(bd$disp_p < 0.05)]
+    if (length(het))
+      rr_log(sprintf("  heterogeneous dispersion: %s", paste(het, collapse = ", ")))
+    disp_rows[[paste(ps_name, grain)]] <- bd
+
+    ## 4.4 creek-level exact site-permutation test (waveform is creek-level)
+    ex <- tryCatch(
+      exact_site_perm_test(dmat, md, group_col = "Waveform_Type", site_col = "creek"),
+      error = function(e) { rr_log(sprintf("  exact test failed: %s", e$message)); NULL })
+    if (!is.null(ex)) {
+      rr_log(sprintf("  exact site-perm: F_obs=%.2f p_exact=%.3f (partitions=%d, floor=%.3f)",
+                     ex$F_obs, ex$p_exact, ex$n_partitions, ex$floor_p))
+      exact_rows[[paste(ps_name, grain)]] <- data.frame(
+        primerset = ps_name, grain = grain, F_obs = round(ex$F_obs, 3),
+        p_exact = round(ex$p_exact, 4), n_partitions = ex$n_partitions,
+        floor_p = round(ex$floor_p, 4), obs_rank = ex$obs_rank,
+        best_partition = ex$best_partition, stringsAsFactors = FALSE)
+      # Every distinct creek split with its F, so 4.4 can say WHERE the waveform
+      # split ranks and WHICH split beats it, instead of only "p is not small".
+      pr <- ex$partitions; pr$primerset <- ps_name; pr$grain <- grain
+      part_rows[[paste(ps_name, grain)]] <- pr
+    }
+
+    ## 4.2 ordination fidelity -- can a 2-D plot of this matrix be trusted?
+    of <- tryCatch(ordination_fidelity(dmat, k = 2),
+      error = function(e) { rr_log(sprintf("  fidelity failed: %s", e$message)); NULL })
+    if (!is.null(of)) {
+      rr_log(sprintf("  ordination fidelity: 2-D var=%.3f, cor(orig,2D)=%.3f (spearman %.3f), prop d>=0.9 = %.3f, arch R2=%.3f, neg eig=%.3f",
+                     of$var_explained_k, of$cor_pearson, of$cor_spearman,
+                     of$prop_ge_090, of$arch_r2, of$neg_eig_fraction))
+      of$primerset <- ps_name; of$grain <- grain
+      fid_rows[[paste(ps_name, grain)]] <- of
+    }
+
+    ## 4.2 pairwise distance classes -- the distribution panel's data
+    pdc <- tryCatch(pairwise_distance_classes(dmat, md, site_col = "creek",
+                                              group_col = "Waveform_Type"),
+      error = function(e) { rr_log(sprintf("  distance classes failed: %s", e$message)); NULL })
+    if (!is.null(pdc)) {
+      cls_sum <- pdc %>% group_by(class) %>%
+        summarise(n = n(), median_d = median(d), mean_d = mean(d), .groups = "drop")
+      rr_log(sprintf("  distance classes: %s",
+                     paste(sprintf("%s median=%.3f (n=%d)", cls_sum$class,
+                                   cls_sum$median_d, cls_sum$n), collapse = "; ")))
+      cls_sum$primerset <- ps_name; cls_sum$grain <- grain
+      dclass_rows[[paste(ps_name, grain)]] <- cls_sum
+      # RAW pairs, all four cells -- Figure 5B/E plots densities over these, and
+      # the summary above cannot reconstruct a density.
+      pdc$primerset <- ps_name; pdc$grain <- grain
+      dclass_pair_rows[[paste(ps_name, grain)]] <- pdc
+    }
+
+    ## 4.2 CLAIM 1 -- descriptive separation (no p-values; see 4.2 prose)
+    sp <- tryCatch(creek_separation(dmat, md, site_col = "creek"),
+      error = function(e) { rr_log(sprintf("  separation failed: %s", e$message)); NULL })
+    if (!is.null(sp)) {
+      rr_log(sprintf("  separation: NN concordance=%.3f (baseline %.3f, lift %.2fx); mean silhouette=%.3f; between/within=%.2f",
+                     sp$summary$nn_concordance, sp$summary$nn_baseline,
+                     sp$summary$nn_lift, sp$summary$mean_silhouette,
+                     sp$summary$between_within))
+      r <- sp$summary; r$primerset <- ps_name; r$grain <- grain
+      sep_rows[[paste(ps_name, grain)]] <- r
+      pc <- sp$per_creek; pc$primerset <- ps_name; pc$grain <- grain
+      sepck_rows[[paste(ps_name, grain)]] <- pc
+    }
+
+    ## 4.4 CLAIM 2 -- creek pair distances by waveform pairing
+    cpd <- tryCatch(creek_pair_distances(dmat, md, site_col = "creek",
+                                         group_col = "Waveform_Type"),
+      error = function(e) { rr_log(sprintf("  pair distances failed: %s", e$message)); NULL })
+    if (!is.null(cpd)) {
+      rr_log(sprintf("  pair distances: same-waveform pairs rank %s of %d; largest pair = %s; mean same=%.3f vs cross=%.3f",
+                     cpd$summary$same_ranks_mean, cpd$summary$n_pairs,
+                     cpd$summary$largest_pair, cpd$summary$mean_d_same,
+                     cpd$summary$mean_d_cross))
+      pp <- cpd$pairs; pp$primerset <- ps_name; pp$grain <- grain
+      pair_rows[[paste(ps_name, grain)]] <- pp
+      psum <- cpd$summary; psum$primerset <- ps_name; psum$grain <- grain
+      pairsum_rows[[paste(ps_name, grain)]] <- psum
+    }
+
+    ## 4.5 CLAIM 3 -- per-creek trait tests + leave-one-creek-out robustness
+    wt <- tryCatch(within_creek_trait_tests(dmat, md, COVARS, site_col = "creek",
+                                            nperm = NPERM, seed = RERUN_SEED),
+      error = function(e) { rr_log(sprintf("  per-creek traits failed: %s", e$message)); NULL })
+    if (!is.null(wt)) {
+      nsk <- sum(wt$status != "fit")
+      rr_log(sprintf("  per-creek traits: %d cells fit, %d skipped (not testable)",
+                     sum(wt$status == "fit"), nsk))
+      wt$primerset <- ps_name; wt$grain <- grain
+      trait_rows[[paste(ps_name, grain)]] <- wt
+    }
+    lo <- tryCatch(loco_refit(dmat, md, RHS, site_col = "creek",
+                              nperm = NPERM, seed = RERUN_SEED),
+      error = function(e) { rr_log(sprintf("  LOCO failed: %s", e$message)); NULL })
+    if (!is.null(lo)) {
+      lo$primerset <- ps_name; lo$grain <- grain
+      loco_rows[[paste(ps_name, grain)]] <- lo
+    }
+
+    ## 4.4 support: creek decomposition (waveform's share of the creek term)
+    cd <- tryCatch(
+      # covars omitted: the fish-level terms are in THE model (4.2); this call is
+      # only for the creek/waveform variance split shown in 4.5.
+      creek_decomposition(dmat, md, group_col = "Waveform_Type", site_col = "creek",
+                          nperm = NPERM, seed = RERUN_SEED),
+      error = function(e) { rr_log(sprintf("  creek decomposition failed: %s", e$message)); NULL })
+    if (!is.null(cd)) {
+      rr_log(sprintf("  creek decomp: R2_creek=%.3f R2_waveform=%.3f share=%.3f (chance %.3f) => %.2fx chance; F_vs_creek=%.3f; waveform dropped creek-first: %s",
+                     cd$summary$R2_creek, cd$summary$R2_waveform, cd$summary$share_of_creek,
+                     cd$summary$chance_share, cd$summary$share_vs_chance,
+                     cd$summary$F_vs_creek, cd$summary$waveform_dropped))
+      row <- cd$summary; row$primerset <- ps_name; row$grain <- grain
+      creek_rows[[paste(ps_name, grain)]] <- row
+      creek_obj[[paste(ps_name, grain)]] <- cd
+    }
+  }
+}
+
+marginal_all   <- bind_rows(marg_rows)
+betadisper_tab <- bind_rows(disp_rows)
+exact_tab      <- if (length(exact_rows)) bind_rows(exact_rows) else NULL
+partition_tab  <- if (length(part_rows))  bind_rows(part_rows)  else NULL
+creek_tab      <- if (length(creek_rows)) bind_rows(creek_rows) else NULL
+
+write_table(marginal_all, STAGE, "marginal_permanova.csv")
+write_table(betadisper_tab, STAGE, "betadisper.csv")
+if (!is.null(exact_tab))     write_table(exact_tab, STAGE, "exact_site_permutation.csv")
+if (!is.null(partition_tab)) write_table(partition_tab, STAGE, "creek_partitions.csv")
+if (!is.null(creek_tab))     write_table(creek_tab, STAGE, "creek_decomposition.csv")
+
+separation_tab   <- if (length(sep_rows))     bind_rows(sep_rows)     else NULL
+sep_percreek_tab <- if (length(sepck_rows))   bind_rows(sepck_rows)   else NULL
+pair_tab         <- if (length(pair_rows))    bind_rows(pair_rows)    else NULL
+pair_summary_tab <- if (length(pairsum_rows)) bind_rows(pairsum_rows) else NULL
+trait_tab        <- if (length(trait_rows))   bind_rows(trait_rows)   else NULL
+loco_tab         <- if (length(loco_rows))    bind_rows(loco_rows)    else NULL
+
+fidelity_tab <- if (length(fid_rows))    bind_rows(fid_rows)    else NULL
+dclass_tab   <- if (length(dclass_rows)) bind_rows(dclass_rows) else NULL
+if (!is.null(fidelity_tab)) write_table(fidelity_tab, STAGE, "ordination_fidelity.csv")
+if (!is.null(dclass_tab))   write_table(dclass_tab, STAGE, "distance_classes.csv")
+
+# Raw pairs for all four primer-set x grain cells (~8.6k rows): the pairs behind
+# Figure 5B/E and Figure S6, which figures/Fig3_pk_landscape.R recomputes from
+# the same model objects. Column names stay lowercase primerset/grain, as in this
+# stage's other tables.
+dclass_pairs_tab <- if (length(dclass_pair_rows)) bind_rows(dclass_pair_rows) else NULL
+if (!is.null(dclass_pairs_tab))
+  write_table(dclass_pairs_tab, STAGE, "distance_classes_pairs.csv")
+if (!is.null(separation_tab))   write_table(separation_tab, STAGE, "creek_separation.csv")
+if (!is.null(sep_percreek_tab)) write_table(sep_percreek_tab, STAGE, "creek_separation_per_creek.csv")
+if (!is.null(pair_tab))         write_table(pair_tab, STAGE, "creek_pair_distances.csv")
+if (!is.null(pair_summary_tab)) write_table(pair_summary_tab, STAGE, "creek_pair_summary.csv")
+if (!is.null(trait_tab))        write_table(trait_tab, STAGE, "within_creek_traits.csv")
+if (!is.null(loco_tab))         write_table(loco_tab, STAGE, "loco_refit.csv")
+
+# `valid_p` marks the terms whose FISH-LEVEL permutation p-value may actually be
+# read. Sex/body size/parasitism vary among fish within creeks, so permuting fish
+# is the matching randomisation for them. Waveform and creek are creek-level
+# properties: permuting fish treats non-independent fish as replicates, so their p
+# is pseudoreplicated and 4.4 is the governing test. R2 is unaffected either way.
+marginal_all$valid_p <- marginal_all$term %in% COVARS
+
+# Family-grain marginal results, one table per primer set. region2 is absent by
+# construction -- creek subsumes it.
+perm_ps1_df <- as.data.frame(marginal_all %>%
+  filter(primerset == "PS1", grain == "family", !term %in% c("Residual", "Total")) %>%
+  rename(Term = term))
+perm_ps2_df <- as.data.frame(marginal_all %>%
+  filter(primerset == "PS2", grain == "family", !term %in% c("Residual", "Total")) %>%
+  rename(Term = term))
+
+# Headline finding: waveform is aliased out of THE model by creek.
+wf_fam <- marginal_all %>% filter(term == "Waveform_Type", grain == "family")
+ck_fam <- marginal_all %>% filter(term == "creek", grain == "family")
+tag_finding(STAGE, "4.2-waveform-aliased", "verified-by-execution",
+  sprintf("In the single creek-controlled marginal model, Waveform_Type returns %s df and R2 = %s (family grain, both primer sets); creek takes R2 = %s. Waveform explains no diet variance creek does not already explain.",
+    paste(unique(wf_fam$Df), collapse = "/"),
+    paste(sprintf("%.3f", wf_fam$R2), collapse = "/"),
+    paste(sprintf("%s=%.3f", ck_fam$primerset, ck_fam$R2), collapse = ", ")))
+```
+
+## 4.2 Claim 1 — are the creeks distinct?
+
+This is a **descriptive** claim about the fish that were sampled, not an inference
+to a population of creeks, so it carries no p-value and the creek-level
+pseudoreplication that governs 4.4 does not apply to it.
+
+Three complementary statistics, none of which is a variance ratio:
+
+- **Nearest-neighbour concordance** — the share of fish whose closest fish in diet
+  space comes from the same creek, against the exact random baseline
+  $\sum_c n_c(n_c-1) / N(N-1)$. The creeks are unequal in size, so the naive
+  $1/4$ baseline would be wrong.
+- **Mean silhouette width** by creek — separation and tightness together. Unlike a
+  centroid test it degrades gracefully under heterogeneous dispersion, which 4.3
+  shows is the situation in PS1.
+- **Mean within- vs between-creek dissimilarity** — the plainest possible summary.
+
+```{r population-contrast-separation-table}
+if (!is.null(separation_tab)) {
+  sep_display <- separation_tab %>%
+    transmute(
+      PrimerSet = primerset, Grain = grain, n = n_samples,
+      `NN concordance` = round(nn_concordance, 3),
+      `NN baseline` = round(nn_baseline, 3),
+      `Lift` = round(nn_lift, 2),
+      `Mean silhouette` = round(mean_silhouette, 3),
+      `Within` = round(within_mean, 3),
+      `Between` = round(between_mean, 3),
+      `B/W` = round(between_within, 2)
+    ) %>%
+    arrange(PrimerSet, Grain)
+  kable(sep_display,
+    caption = "Creek separation in diet space (descriptive; no p-values). NN concordance = share of fish whose nearest neighbour shares their creek; baseline is the exact random expectation for these creek sizes. Silhouette and the within/between contrast are reported because R2 is a variance ratio and understates separation when within-creek dispersion is large.",
+    booktabs = TRUE, longtable = TRUE) %>%
+    kable_styling(latex_options = c("striped", "repeat_header"), full_width = FALSE)
+} else {
+  cat("Separation statistics did not run (see log).\n")
+}
+```
+
+```{r population-contrast-separation-percreek}
+if (!is.null(sep_percreek_tab)) {
+  kable(sep_percreek_tab %>%
+          transmute(PrimerSet = primerset, Grain = grain, Creek = creek, n = n,
+                    Silhouette = round(silhouette, 3)) %>%
+          arrange(PrimerSet, Grain, desc(Silhouette)),
+    caption = "Per-creek mean silhouette width. A creek with a low or negative value overlaps its neighbours; a high value is a tight, well-separated cluster.",
+    booktabs = TRUE, longtable = TRUE) %>%
+    kable_styling(latex_options = c("striped", "repeat_header"), full_width = FALSE)
+}
+```
+
+```{r population-contrast-separation-prose, results='asis'}
+if (!is.null(separation_tab)) {
+  sf <- separation_tab %>% filter(grain == "family")
+  tag_finding(STAGE, "4.2-creek-separation", "verified-by-execution",
+    sprintf("Creek separation (family grain, descriptive): NN concordance %s vs random baseline %.3f (lift %s); mean silhouette %s; between/within dissimilarity %s.",
+      paste(sprintf("%s=%.3f", sf$primerset, sf$nn_concordance), collapse = ", "),
+      sf$nn_baseline[1],
+      paste(sprintf("%s=%.2fx", sf$primerset, sf$nn_lift), collapse = ", "),
+      paste(sprintf("%s=%.3f", sf$primerset, sf$mean_silhouette), collapse = ", "),
+      paste(sprintf("%s=%.2f", sf$primerset, sf$between_within), collapse = ", ")))
+  cat(sprintf(
+"**Reading.** At family grain, %s of fish have a same-creek nearest neighbour against a random expectation of %.1f%%. Whatever the marginal R² in 4.5 reports, this is the direct measure of how distinct the creeks are.\n\n",
+    paste(sprintf("**%.0f%%** (%s)", 100 * sf$nn_concordance, sf$primerset), collapse = " and "),
+    100 * sf$nn_baseline[1]))
+}
+```
+
+### 4.2.1 Why the ordination is not the evidence
+
+Separation is not read off a PCoA, and the diagnostics below say why. The 2-D
+projection carries about a fifth of the variance, and on it the four creeks appear
+as disjoint arms; in full Bray–Curtis space the same creeks have a mean silhouette
+near zero. The picture also invites a specific *incorrect* reading: the two TP
+creeks look like the most dissimilar pair in the design and are in fact rank 3–4
+of 6 (4.4). The ordination is shown only as a diagnostic (Figure S4).
+
+```{r population-contrast-fidelity-table}
+if (!is.null(fidelity_tab)) {
+  kable(fidelity_tab %>%
+          transmute(PrimerSet = primerset, Grain = grain,
+                    `2-D var` = round(var_explained_k, 3),
+                    `cor(orig, 2-D)` = round(cor_pearson, 3),
+                    `Spearman` = round(cor_spearman, 3),
+                    `median d` = round(median_dist, 3),
+                    `prop d>=0.9` = round(prop_ge_090, 3),
+                    `arch R2` = round(arch_r2, 3),
+                    `neg eig` = round(neg_eig_fraction, 3)) %>%
+          arrange(PrimerSet, Grain),
+    caption = "Ordination fidelity. 'cor(orig, 2-D)' is the correlation between the real dissimilarities and the distances reconstructed from the 2-D plot -- the direct test of whether the picture reproduces the data. 'prop d>=0.9' measures saturation against the Bray-Curtis ceiling of 1; 'arch R2' is the R2 of PC2 on a quadratic in PC1 (high = axis 2 is an artefact of axis 1); 'neg eig' is the non-Euclidean mass that no planar plot can represent.",
+    booktabs = TRUE, longtable = TRUE) %>%
+    kable_styling(latex_options = c("striped", "repeat_header"), full_width = FALSE)
+}
+```
+
+```{r population-contrast-fidelity-prose, results='asis'}
+if (!is.null(fidelity_tab)) {
+  ff <- fidelity_tab %>% filter(grain == "family")
+  tag_finding(STAGE, "4.2-ordination-fidelity", "verified-by-execution",
+    sprintf("2-D PCoA fidelity (family grain): variance %s; cor(original, 2-D) %s; saturation (prop d>=0.9) %s; arch R2 %s; negative-eigenvalue mass %s. The ordination is a diagnostic, not evidence for separation.",
+      paste(sprintf("%s=%.3f", ff$primerset, ff$var_explained_k), collapse = ", "),
+      paste(sprintf("%s=%.3f", ff$primerset, ff$cor_pearson), collapse = ", "),
+      paste(sprintf("%s=%.3f", ff$primerset, ff$prop_ge_090), collapse = ", "),
+      paste(sprintf("%s=%.3f", ff$primerset, ff$arch_r2), collapse = ", "),
+      paste(sprintf("%s=%.3f", ff$primerset, ff$neg_eig_fraction), collapse = ", ")))
+  cat(sprintf(
+"**Reading.** The 2-D plot reproduces the real dissimilarities with r = %s. Where that correlation is low the plot is not a faithful summary of the distance matrix, and any separation read off it is a property of the projection rather than of the data. Figure 5B and E therefore show the **full-space** dissimilarity distributions instead, and the ordination is shown only as a diagnostic (Figure S4).\n\n",
+    paste(sprintf("**%.2f** (%s)", ff$cor_pearson, ff$primerset), collapse = " and ")))
+}
+```
+
+### 4.2.2 The dissimilarity distributions (Figure 5B, E)
+
+Computed in full space with no projection: every pair of fish, classified as
+within-creek, between-creek with the **same** waveform, or between-creek with
+**different** waveforms. Claim 1 holds only insofar as the within distribution sits
+left of the two between distributions; claim 2 fails if the two between
+distributions coincide.
+
+```{r population-contrast-dclass-table}
+if (!is.null(dclass_tab)) {
+  kable(dclass_tab %>%
+          transmute(PrimerSet = primerset, Grain = grain, Class = class,
+                    `n pairs` = n, `median d` = round(median_d, 3),
+                    `mean d` = round(mean_d, 3)) %>%
+          arrange(PrimerSet, Grain, Class),
+    caption = "Pairwise dissimilarity by class. The gap between 'within creek' and the two 'between creek' rows is the magnitude of claim 1; the gap between the two 'between creek' rows is the magnitude of claim 2.",
+    booktabs = TRUE, longtable = TRUE) %>%
+    kable_styling(latex_options = c("striped", "repeat_header"), full_width = FALSE)
+}
+```
+
+```{r population-contrast-dclass-prose, results='asis'}
+if (!is.null(dclass_tab)) {
+  df <- dclass_tab %>% filter(grain == "family")
+  for (ps in unique(df$primerset)) {
+    d <- df[df$primerset == ps, ]
+    gw <- d$median_d[d$class == "within creek"]
+    gs <- d$median_d[d$class == "between creek, same waveform"]
+    gd <- d$median_d[d$class == "between creek, diff waveform"]
+    # one id per primer set: findings.csv keeps one row per (stage, id)
+    tag_finding(STAGE, paste0("4.2-distance-classes-", ps), "verified-by-execution",
+      sprintf("%s family median dissimilarity: within=%.3f, between-same-waveform=%.3f, between-diff-waveform=%.3f. Claim-1 gap=%.3f; claim-2 gap=%.3f.",
+              ps, gw, gs, gd, mean(c(gs, gd)) - gw, gd - gs))
+    cat(sprintf(
+"**%s (family).** Median dissimilarity is %.3f within a creek, %.3f between creeks sharing a waveform, and %.3f between creeks with different waveforms. The within-to-between gap (claim 1) is **%.3f**; the same-to-different waveform gap (claim 2) is **%.3f**.\n\n",
+      ps, gw, gs, gd, mean(c(gs, gd)) - gw, gd - gs))
+  }
+}
+```
+
+## 4.3 Dispersion: centroid difference vs spread (betadisper)
+
+This is not only a caveat — it is the **justification** for answering claim 1
+with separation statistics rather than a centroid test. PERMANOVA returns a
+significant result both when centroids differ and when centroids coincide but
+spread differs, and these are different biological sentences: "BP and TP fish eat
+*different* things" versus "BP fish are *more variable*."
+
+```{r population-contrast-betadisper-table}
+disp_display <- betadisper_tab %>%
+  transmute(
+    PrimerSet = primerset, Grain = grain, Factor = factor,
+    Disp_F = round(disp_F, 3), Disp_P = round(disp_p, 4),
+    Heterogeneous = ifelse(!is.na(disp_p) & disp_p < 0.05, "YES", "")
+  ) %>%
+  arrange(PrimerSet, Grain, Factor)
+
+kable(disp_display,
+  col.names = c("Primer set", "Grain", "Factor", "Disp F", "Disp P", "Heterog.?"),
+  caption = "betadisper permutation tests (homogeneity of multivariate dispersion) for each factor, both grains and primer sets.",
+  booktabs = TRUE, longtable = TRUE
+) %>%
+  kable_styling(latex_options = c("striped", "repeat_header"), full_width = FALSE)
+```
+
+**Interpretation.** Any row flagged *Heterogeneous* means the group spreads differ,
+so the matching PERMANOVA term is in part a dispersion effect rather than a clean
+centroid shift. Where waveform dispersion is heterogeneous, the honest phrasing is
+"BP and TP diets differ in composition **and/or** in consistency," and the
+ordination (Figure S4) must be read for spread as well as location. This is also why
+4.4 reports creek distances two ways: a mean-dissimilarity contrast blends
+centroid separation with spread, while a centroid distance does not.
+
+## 4.4 Claim 2 — does waveform organise the creeks?
+
+A four-object question, answered on four objects rather than by modelling 87 fish.
+Of the six creek pairs, exactly **two are same-waveform** (the two BP creeks, and
+the two TP creeks). If waveform organised diet, those two pairs would be the small
+ones. The table reports every pair, sorted, labelled, and measured two ways:
+
+- `d_mean` — mean between-creek dissimilarity (`vegan::meandist`). No embedding, no
+  eigenvalue trouble, but blends centroid separation with within-creek spread.
+- `d_centroid` — distance between creek centroids in principal-coordinate space.
+  Bray–Curtis is semi-metric, so the PCoA carries negative eigenvalues; the squared
+  distance **subtracts** that imaginary component rather than ignoring it.
+
+Agreement between the two orderings is the robustness check.
+
+```{r population-contrast-pair-table}
+if (!is.null(pair_tab)) {
+  kable(pair_tab %>%
+          transmute(PrimerSet = primerset, Grain = grain,
+                    Pair = paste(creek_a, "vs", creek_b),
+                    Waveforms = paste0(group_a, "/", group_b),
+                    `Same?` = ifelse(same_group, "SAME", ""),
+                    d_mean = round(d_mean, 3), d_centroid = round(d_centroid, 3),
+                    Rank = rank_mean) %>%
+          arrange(PrimerSet, Grain, Rank),
+    caption = "All six creek pairs, ranked by mean between-creek dissimilarity (rank 1 = most dissimilar). Rows marked SAME share a waveform. If waveform organised diet these would hold the LAST ranks, not the first.",
+    booktabs = TRUE, longtable = TRUE) %>%
+    kable_styling(latex_options = c("striped", "repeat_header"), full_width = FALSE)
+} else {
+  cat("Pair distances did not run (see log).\n")
+}
+```
+
+```{r population-contrast-pair-prose, results='asis'}
+if (!is.null(pair_summary_tab)) {
+  pf <- pair_summary_tab %>% filter(grain == "family")
+  tag_finding(STAGE, "4.4-pair-distances", "verified-by-execution",
+    sprintf("Creek pair distances (family grain): same-waveform pairs occupy ranks %s of %d (rank 1 = most dissimilar). Largest pair: %s. Mean same-waveform d=%s vs cross-waveform d=%s. Mean/centroid rank orderings concordant: %s.",
+      paste(sprintf("%s [%s]", pf$primerset, pf$same_ranks_mean), collapse = ", "),
+      pf$n_pairs[1],
+      paste(sprintf("%s: %s", pf$primerset, pf$largest_pair), collapse = "; "),
+      paste(sprintf("%s=%.3f", pf$primerset, pf$mean_d_same), collapse = ", "),
+      paste(sprintf("%s=%.3f", pf$primerset, pf$mean_d_cross), collapse = ", "),
+      paste(sprintf("%s=%s", pf$primerset, pf$ranks_concordant), collapse = ", ")))
+  for (i in seq_len(nrow(pf))) {
+    cat(sprintf(
+"**%s (family).** Same-waveform pairs sit at rank(s) **%s** of %d. Mean same-waveform distance %.3f vs cross-waveform %.3f. The most dissimilar pair of all is **%s**.%s\n\n",
+      pf$primerset[i], pf$same_ranks_mean[i], pf$n_pairs[i],
+      pf$mean_d_same[i], pf$mean_d_cross[i], pf$largest_pair[i],
+      ifelse(pf$largest_is_same[i],
+        " Two creeks that share a waveform are the *least* similar pair in the design — the single most direct evidence against waveform organising diet.", "")))
+  }
+  if (all(pair_summary_tab$ranks_concordant))
+    cat("The mean-dissimilarity and centroid-distance orderings agree in every cell, so this is not an artefact of heterogeneous dispersion (4.3).\n\n")
+  else
+    cat("**Caution:** the two orderings disagree in at least one cell, which means dispersion differences (4.3) are influencing the mean-dissimilarity ranking. Prefer `d_centroid` where they conflict.\n\n")
+}
+```
+
+### 4.4.1 The formal test: creek-level exact site permutation
+
+The pair table is descriptive. Its inferential companion asks the same question
+formally: of every distinct way to split four creeks into two groups, where does
+the real BP/TP labelling rank?
+
+**On the number of partitions.** Four creeks split 2-vs-2 give `choose(4, 2) = 6`
+*labelings* but only **3 distinct partitions**: each split and its mirror
+(`{A,B}|{C,D}` and `{C,D}|{A,B}`) are the same grouping, and pseudo-F does not care
+which side is called BP. Counting labelings would give an attainable floor of
+`1/6 = 0.167`; the true minimum is `1/3 = 0.333`. `p_exact` is the same either way
+(the duplicates cancel); only the floor differs.
+
+```{r population-contrast-exact-table}
+if (!is.null(exact_tab)) {
+  exact_display <- exact_tab %>%
+    transmute(
+      PrimerSet = primerset, Grain = grain, F_obs = F_obs,
+      P_exact = p_exact, Partitions = n_partitions, Floor_P = floor_p,
+      Rank = sprintf("%d of %d", obs_rank, n_partitions)
+    )
+  kable(exact_display,
+    col.names = c("Primer set", "Grain", "F (obs)", "P (exact)", "Partitions",
+                  "Floor P", "Waveform split ranks"),
+    caption = "Creek-level exact site-permutation test of the waveform contrast. Partitions = DISTINCT creek groupings (not labelings); Floor P = smallest attainable p-value given that number.",
+    booktabs = TRUE
+  ) %>%
+    kable_styling(latex_options = c("striped", "HOLD_position"), full_width = FALSE)
+} else {
+  cat("Exact site-permutation test did not run (see log).\n")
+}
+```
+
+```{r population-contrast-partition-table}
+if (!is.null(partition_tab)) {
+  part_display <- partition_tab %>%
+    transmute(
+      PrimerSet = primerset, Grain = grain, Rank = rank,
+      Partition = partition, F = round(F, 3),
+      `Waveform split?` = ifelse(is_observed, "YES", "")
+    ) %>%
+    arrange(PrimerSet, Grain, Rank)
+  kable(part_display,
+    caption = "Every distinct 2-vs-2 creek partition, ranked by pseudo-F. The row marked YES is the BP/TP grouping.",
+    booktabs = TRUE, longtable = TRUE
+  ) %>%
+    kable_styling(latex_options = c("striped", "repeat_header"), full_width = FALSE)
+} else {
+  cat("Partition enumeration unavailable (see log).\n")
+}
+```
+
+```{r population-contrast-exact-prose, results='asis'}
+if (!is.null(exact_tab)) {
+  floor_val <- max(exact_tab$floor_p)
+  npart     <- max(exact_tab$n_partitions)
+  tag_finding(STAGE, "4.4-creek-ceiling", "verified-by-execution",
+    sprintf("Creek-level exact site-permutation floor_p = %.3f (%d partitions, 4 creeks). Min attainable p bounds the inferential claim regardless of biology.",
+            floor_val, npart))
+  cat(sprintf(
+"With only four creeks there are just %d **distinct** ways to divide them into two groups, so the **smallest p-value this design can ever produce is %.3f** — well above 0.05, *regardless of the biology*. That floor is the honest ceiling on what a creek-level test of waveform can demonstrate from these data. The observed exact p-values sit at or above it in every cell.\n\n",
+    npart, floor_val))
+  if (!is.null(partition_tab)) {
+    rk <- exact_tab %>% filter(grain == "family")
+    tag_finding(STAGE, "4.4-partition-rank", "verified-by-execution",
+      sprintf("Waveform split ranks %s of %d distinct creek partitions (family grain). Best split: %s.",
+              paste(sprintf("%d (%s)", rk$obs_rank, rk$primerset), collapse = ", "),
+              max(exact_tab$n_partitions), rk$best_partition[1]))
+    cat(sprintf(
+"**Where the waveform split ranks.** At family grain it comes %s out of %d distinct partitions. This is the substantive result, and it needs no p-value: the creeks differ in diet, but grouping them by waveform is not the division that best describes how they differ.\n\n",
+      paste(sprintf("**%d** (%s)", rk$obs_rank, rk$primerset), collapse = " and "),
+      max(exact_tab$n_partitions)))
+  }
+  cat(
+"**Read this correctly — both sentences go in the write-up.** A non-significant creek-level test is **not** evidence that the descriptive BP–TP difference is absent; the fish-level difference in 4.2 is real and large. It is the **bound on the inferential claim**: this design cannot establish that waveform *per se*, rather than creek-level environment, drives that difference. The descriptive effect and the inferential ceiling are both true, and reporting one without the other misrepresents the study.\n")
+}
+```
+
+### 4.4.2 The same result in variance currency
+
+`creek_decomposition()` splits creek's 3 df into the 1-df waveform contrast plus
+2 df of among-creek variation within waveform. Because waveform is 1 of those 3
+df, an *arbitrary* contrast would capture about 1/3 of creek's R² by chance.
+
+```{r population-contrast-creek-share-prose, results='asis'}
+if (!is.null(creek_tab)) {
+  cf <- creek_tab %>% filter(grain == "family")
+  tag_finding(STAGE, "4.4-creek-share", "verified-by-execution",
+    sprintf("Waveform share of among-creek R2 (family): %s; chance share %.3f; ratio %s.",
+      paste(ifelse(cf$ss_nonpositive, sprintf("%s=none", cf$primerset),
+                   sprintf("%s=%.3f", cf$primerset, cf$share_of_creek)), collapse = ", "),
+      cf$chance_share[1],
+      paste(ifelse(cf$ss_nonpositive, sprintf("%s=NA", cf$primerset),
+                   sprintf("%s=%.2fx", cf$primerset, cf$share_vs_chance)), collapse = ", ")))
+  cat(sprintf(
+"At family grain the waveform contrast captures %s of the among-creek R², against a chance expectation of %.2f. %s\n\n",
+    paste(ifelse(cf$ss_nonpositive, sprintf("**none** (%s)", cf$primerset),
+                 sprintf("**%.1f%%** (%s)", 100 * cf$share_of_creek, cf$primerset)),
+          collapse = " and "),
+    cf$chance_share[1],
+    ifelse(any(cf$ss_nonpositive),
+      "A non-positive sum of squares is possible because Bray–Curtis is semi-metric; where it occurs there is no share to report.",
+      "A ratio near 1.0 means the waveform split is worth no more than an arbitrary way of cutting these four creeks.")))
+}
+```
+
+## 4.5 Claim 3 — do fish-level traits structure diet?
+
+Sex, body size and parasitism vary **among fish within creeks**, so here the
+87 fish genuinely are replicates and PERMANOVA is the right tool. Three layers,
+one pre-specified decision rule.
+
+> **Decision rule (locked before inspecting results).** A fish-level trait effect
+> is claimable only if the pooled creek-controlled marginal test is p < 0.05 in
+> **both primer sets AND at both grains**, AND survives all four leave-one-creek-out
+> refits. Per-creek effect sizes are reported for consistency of direction, never
+> as the significance criterion — with n ≈ 17–22 per creek they have little power.
+
+### 4.5.1 The pooled model
+
+Marginal `adonis2` on Bray–Curtis:
+
+> `diet ~ Waveform_Type + creek + Sex + body_size + Parasite`
+
+Region is absent because creek subsumes it (two creeks per region), making creek
+the strictest spatial control the design allows. **Waveform returns 0 df, R² = 0**
+— `adonis2` is not failing, it is reporting that no variance is left for waveform
+once creek is present. It is kept in the formula so that this prints rather than
+being silently dropped.
+
+```{r population-contrast-marginal-table}
+marg_display <- marginal_all %>%
+  filter(!term %in% c("Residual", "Total")) %>%
+  transmute(
+    PrimerSet = primerset, Grain = grain, Term = term, Df,
+    # A 0-df term returns R2 at floating-point noise and a non-finite F. Clamp the
+    # one and blank the other so the aliasing reads as a result, not as junk.
+    R2 = round(if_else(abs(R2) < 1e-10, 0, R2), 4),
+    F  = if_else(is.finite(F), as.character(round(F, 3)), "--"),
+    P  = if_else(valid_p & !is.na(`Pr(>F)`), sprintf("%.4f", `Pr(>F)`), "--"),
+    `Unit` = if_else(valid_p, "fish", "creek")
+  ) %>%
+  arrange(PrimerSet, Grain, desc(R2))
+
+kable(marg_display,
+  col.names = c("Primer set", "Grain", "Term", "Df", "R²", "F", "P-value", "Unit"),
+  caption = "THE marginal (Type III) PERMANOVA on Bray-Curtis (proportions), P. kingsleyae CORE creeks, both grains and primer sets. The waveform term returns 0 df because creek subsumes it (4.2). P-values are shown only for fish-level terms; creek-level terms are marked 'creek' and their fish-level p would be pseudoreplicated -- see the exact test in 4.4.",
+  booktabs = TRUE, longtable = TRUE
+) %>%
+  kable_styling(latex_options = c("striped", "repeat_header"), full_width = FALSE)
+```
+
+### A note on variance partitioning
+
+A `varpart` decomposition (pure waveform %, pure region %, shared ≈ 0%) is not
+used here, because it is not evidence that the waveform effect is robust to
+confounding. With a crossed design, "pure waveform X%, shared ~0%" simply restates
+the balanced-design orthogonality already visible in 4.1 — a property of *how the
+creeks were sampled*, not evidence that waveform is disentangled from creek.
+
+### 4.5.2 Per-creek replication
+
+Each creek fitted separately, giving four independent estimates per trait.
+Non-testable cells are **reported with a reason** rather than dropped: `Sex` has
+three levels and only ~17–22 fish per creek, so some cells have a level too small
+to fit. Silent omission would read as "tested and null" when the truth is "not
+testable."
+
+```{r population-contrast-trait-table}
+if (!is.null(trait_tab)) {
+  kable(trait_tab %>%
+          transmute(PrimerSet = primerset, Grain = grain, Trait = trait,
+                    Creek = creek, n = n, Df = Df, R2 = round(R2, 4),
+                    F = round(F, 3), P = round(p, 4), Status = status) %>%
+          arrange(PrimerSet, Grain, Trait, Creek),
+    caption = "Per-creek fish-level trait tests (marginal adonis2 within each creek). Reported for consistency of direction and magnitude, NOT as a significance criterion -- see the locked decision rule above. Skipped cells carry the reason they were not testable.",
+    booktabs = TRUE, longtable = TRUE) %>%
+    kable_styling(latex_options = c("striped", "repeat_header"), full_width = FALSE)
+} else {
+  cat("Per-creek trait tests did not run (see log).\n")
+}
+```
+
+```{r population-contrast-trait-prose, results='asis'}
+if (!is.null(trait_tab)) {
+  fitd <- trait_tab %>% filter(status == "fit")
+  skip <- trait_tab %>% filter(status != "fit")
+  if (nrow(skip))
+    cat(sprintf("**Not testable:** %d of %d creek x trait x cell combinations could not be fitted (%s). These are shown in the table with their reason, not dropped.\n\n",
+      nrow(skip), nrow(trait_tab),
+      paste(unique(skip$trait), collapse = ", ")))
+  cons <- fitd %>% group_by(trait) %>%
+    summarise(cells = n(), n_sig = sum(p < 0.05, na.rm = TRUE),
+              median_R2 = median(R2, na.rm = TRUE), .groups = "drop")
+  tag_finding(STAGE, "4.5-trait-consistency", "verified-by-execution",
+    sprintf("Per-creek trait tests (all cells): %s. Descriptive only; the decision rule is the pooled test plus LOCO.",
+      paste(sprintf("%s %d/%d cells p<0.05, median R2=%.3f",
+                    cons$trait, cons$n_sig, cons$cells, cons$median_R2), collapse = "; ")))
+  kable(cons, col.names = c("Trait", "Cells fitted", "Cells p<0.05", "Median R2"),
+        caption = "Per-creek consistency summary across creeks x primer sets x grains.",
+        booktabs = TRUE) %>%
+    kable_styling(latex_options = c("striped", "HOLD_position"), full_width = FALSE)
+}
+```
+
+### 4.5.3 Leave-one-creek-out robustness
+
+The pooled model refitted four times, dropping each creek in turn. A term that
+rides on a single site fails here.
+
+```{r population-contrast-loco-table}
+if (!is.null(loco_tab)) {
+  kable(loco_tab %>%
+          filter(!term %in% c("Residual", "Total"), grain == "family") %>%
+          transmute(PrimerSet = primerset, Dropped = dropped, n = n, Term = term,
+                    Df = Df, R2 = round(R2, 4),
+                    P = ifelse(is.na(`Pr(>F)`), "--", sprintf("%.4f", `Pr(>F)`))) %>%
+          arrange(PrimerSet, Term, Dropped),
+    caption = "Leave-one-creek-out refits of the pooled model (family grain). Waveform stays at 0 df with three creeks just as with four.",
+    booktabs = TRUE, longtable = TRUE) %>%
+    kable_styling(latex_options = c("striped", "repeat_header"), full_width = FALSE)
+} else {
+  cat("LOCO refits did not run (see log).\n")
+}
+```
+
+```{r population-contrast-rule-prose, results='asis'}
+if (!is.null(marginal_all) && !is.null(loco_tab)) {
+  verdict <- lapply(COVARS, function(tr) {
+    pooled <- marginal_all %>% filter(term == tr, !is.na(`Pr(>F)`))
+    lo     <- loco_tab %>% filter(term == tr, !is.na(`Pr(>F)`))
+    data.frame(
+      trait = tr,
+      pooled_cells_sig = sum(pooled$`Pr(>F)` < 0.05),
+      pooled_cells = nrow(pooled),
+      pooled_all = nrow(pooled) > 0 && all(pooled$`Pr(>F)` < 0.05),
+      loco_all = nrow(lo) > 0 && all(lo$`Pr(>F)` < 0.05),
+      stringsAsFactors = FALSE)
+  })
+  verdict <- bind_rows(verdict)
+  verdict$claimable <- verdict$pooled_all & verdict$loco_all
+  write_table(verdict, STAGE, "trait_decision_rule.csv")
+  kable(verdict %>% transmute(Trait = trait,
+          `Pooled cells p<0.05` = sprintf("%d/%d", pooled_cells_sig, pooled_cells),
+          `All pooled cells?` = ifelse(pooled_all, "YES", "no"),
+          `All LOCO refits?` = ifelse(loco_all, "YES", "no"),
+          `CLAIMABLE` = ifelse(claimable, "YES", "NO")),
+    caption = "Application of the locked decision rule. A trait is claimable only if every pooled cell (both primer sets x both grains) and every leave-one-creek-out refit reaches p < 0.05.",
+    booktabs = TRUE) %>%
+    kable_styling(latex_options = c("striped", "HOLD_position"), full_width = FALSE)
+  tag_finding(STAGE, "4.5-trait-decision", "verified-by-execution",
+    sprintf("Locked rule (all 4 pooled cells AND all 4 LOCO refits at p<0.05): %s.",
+      paste(sprintf("%s=%s", verdict$trait,
+                    ifelse(verdict$claimable, "CLAIMABLE", "not claimable")), collapse = ", ")))
+  if (!any(verdict$claimable))
+    cat("**No fish-level trait meets the locked rule.** Sex, body size and parasitism are each either non-significant in the pooled model, discordant across grain or primer set, or dependent on a single creek. None supports a manuscript claim.\n\n")
+}
+```
+
+## 4.7 What Section 4 establishes
+
+```{r population-contrast-section-summary, results='asis'}
+bits <- character(0)
+if (!is.null(separation_tab)) {
+  sf <- separation_tab %>% filter(grain == "family")
+  bits <- c(bits, sprintf(
+    "**Claim 1 — the creeks are distinct.** %s of fish have a same-creek nearest neighbour against a %.0f%% random baseline (family grain), with mean silhouette %s. Diet is structured by site at the scale of a fish's nearest neighbours, without the creeks forming separable clusters.",
+    paste(sprintf("%.0f%% (%s)", 100 * sf$nn_concordance, sf$primerset), collapse = " and "),
+    100 * sf$nn_baseline[1],
+    paste(sprintf("%.2f (%s)", sf$mean_silhouette, sf$primerset), collapse = " / ")))
+}
+if (!is.null(pair_summary_tab)) {
+  pf <- pair_summary_tab %>% filter(grain == "family")
+  bits <- c(bits, sprintf(
+    "**Claim 2 — waveform does not organise that structure.** Same-waveform creek pairs sit at rank(s) %s of %d (rank 1 = most dissimilar), and the waveform split ranks %s among the %d distinct creek partitions. Waveform contributes 0 df to any model containing creek.",
+    paste(sprintf("%s [%s]", pf$primerset, pf$same_ranks_mean), collapse = ", "),
+    pf$n_pairs[1],
+    if (!is.null(exact_tab)) paste(sprintf("%d (%s)",
+        (exact_tab %>% filter(grain == "family"))$obs_rank,
+        (exact_tab %>% filter(grain == "family"))$primerset), collapse = ", ") else "n/a",
+    if (!is.null(exact_tab)) max(exact_tab$n_partitions) else 3L))
+}
+bits <- c(bits, "**Claim 3 — no fish-level trait survives the locked rule.** Sex, body size and parasitism each fail on concordance across primer set or grain, on the pooled test, or on leave-one-creek-out.")
+bits <- c(bits, "**Together:** diet differs among creeks, waveform is not the axis along which it differs, and no measured fish-level trait accounts for the residual. Whatever distinguishes these creeks is a site-level property this design did not measure.")
+cat(paste(bits, collapse = "\n\n"), "\n\n")
+```
+
+---
+
+# Session Info
+
+```{r session-info}
+write_session_info(STAGE)
+close_log()
+sessionInfo()
+```

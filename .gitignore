@@ -1,0 +1,16 @@
+# Generated outputs and large intermediates
+output_data/
+scratch/
+slurm-*.out
+*.Rhistory
+.Rproj.user/
+.DS_Store
+__pycache__/
+
+# Container images (build or pull them; see images/README.md)
+images/*.sif
+
+# Downloaded or generated inputs (see README: "Data"). Only the SOURCES.tsv tables are tracked.
+input_data/**
+!input_data/**/
+!input_data/**/SOURCES.tsv

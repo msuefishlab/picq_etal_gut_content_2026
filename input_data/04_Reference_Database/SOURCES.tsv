@@ -1,0 +1,6 @@
+# Public inputs, by accession. Paths are where the code expects them.
+path	source	identifier	version	bytes	md5	notes
+input_data/04_Reference_Database/COInr_2022_05_06.tar.gz	Zenodo	10.5281/zenodo.6555985	COInr_2022_05_06	227798372	c6784fdcd6cf3c8b48838f346521d1a8	https://zenodo.org/records/6555985/files/COInr_2022_05_06.tar.gz; md5 equals the Zenodo record
+input_data/04_Reference_Database/COInr.tsv	Zenodo	10.5281/zenodo.6555985	COInr_2022_05_06	2156331779	daf97dd65c32d3819cf97c70349b5b30	unpacked from the tarball (code/04_Reference_Database/README.md)
+input_data/04_Reference_Database/COInr.taxonomy.tsv	Zenodo	10.5281/zenodo.6555985	COInr_2022_05_06	176142034	1c6e463e50a20d95a9e5b37e50b3d71c	unpacked from the tarball
+input_data/04_Reference_Database/schmidt_barcodes/Sequence_Files/	NCBI GenBank	PZ248292-PZ248701				410 of the 429 local COI barcodes (code/04_Reference_Database/README.md). Not public: the other 19 barcodes and the vial-to-taxon table; available from the authors on request

@@ -1,0 +1,11 @@
+# Public inputs, by accession. Paths are where the code expects them.
+item	source	identifier	notes
+SRA run SRR37950114 (bc1_ONT)	NCBI SRA	SRR37950114	BioProject PRJNA1427285, BioSample SAMN57100725; MinION reads, public since 2026-04-06
+SRA run SRR37950113 (bc2_ONT)	NCBI SRA	SRR37950113	BioProject PRJNA1427285, BioSample SAMN57100726; public since 2026-04-06
+SRA run SRR37950156 (bc3_ONT)	NCBI SRA	SRR37950156	BioProject PRJNA1427285, BioSample SAMN57106475; public since 2026-04-06
+SRA run SRR37950155 (bc4_ONT)	NCBI SRA	SRR37950155	BioProject PRJNA1427285, BioSample SAMN57106476; public since 2026-04-06
+MITOS2 reference data refseq89m	Zenodo	10.5281/zenodo.3685310	downloaded by code/09_Parasite_ID/parasite_assembly_pipeline.sh (STEP 0e) into <outdir>/mitos2_refdata when absent (or give its parent folder with -R)
+Dioctophyme renale mitochondrial proteins	NCBI GenBank	PX715184-PX715194	amino-acid sequences of the protein-coding genes on the 11 D. renale minichromosomes (Macchiaroli et al. 2025), one FASTA record per gene with mtDNA_01 to mtDNA_11 in its ID; passed to parasite_assembly_pipeline.sh with -p
+Clade I nematode mitochondrial genomes	NCBI RefSeq	NC_071371 NC_056391 NC_008640 NC_008693 NC_008692 NC_025749-NC_025755 NC_002681 NC_018596 NC_018597 NC_017747 NC_017750 NC_028621 NC_001328	protein translations downloaded from NCBI E-utilities by parasite_assembly_pipeline.sh (STEP 0d) on its first run
+BOLD Systems public reference library, Nematoda	BOLD Systems	BOLD_Public.27-Mar-2026	public data package downloaded 2026-03-27 (22,992,638 sequences); passed to parasite_assembly_pipeline.sh with -b, which keeps the records whose description contains Nematoda (61,743)
+input_data/09_Parasite_ID/eustrongylides_cox1_refs.gb	NCBI GenBank	PP236454 PP887879-PP887887 PV427044-PV427049 LC910770-LC910773	20 published Eustrongylides COX1 sequences in GenBank flat-file format; read by code/09_Parasite_ID/align_cox1_locus.sh

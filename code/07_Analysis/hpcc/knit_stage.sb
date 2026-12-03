@@ -1,0 +1,26 @@
+#!/bin/bash --login
+#SBATCH --time=04:00:00
+#SBATCH --mem=16G
+#SBATCH --cpus-per-task=2
+# Knit one step-07 Rmd, or run one R script, in the r4guts container (${rimage}).
+# Submitted by submit_knits.sh with --export=root=<repo root>,target=<path relative to the root>.
+# Rmds render their first output format into output_data/07_Analysis, as the RStudio Knit button does.
+set -eo pipefail
+cd "${root}"
+source "${root}/config.env"
+
+work=$(mktemp -d "${TMPDIR:-/tmp}/k07.XXXXXX")
+trap 'rm -rf "${work}"' EXIT
+
+case "${target}" in
+  *.Rmd)
+    singularity exec --bind "${root}" "${rimage}" Rscript -e \
+      "rmarkdown::render('${root}/${target}', output_dir = '${root}/output_data/07_Analysis', intermediates_dir = '${work}', envir = new.env())"
+    ;;
+  *.R)
+    singularity exec --bind "${root}" "${rimage}" Rscript "${root}/${target}"
+    ;;
+  *)
+    echo "unknown target: ${target}" >&2; exit 1
+    ;;
+esac

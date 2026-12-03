@@ -1,0 +1,62 @@
+% check_latex.tex -- LaTeX smoke test for the r4guts image, compiled with xelatex at build time (images/Dockerfile).
+% Six step-07 stages knit to pdf_document with latex_engine: xelatex (03, 04, 06, 07, 08, 10). This file loads what
+% their PDFs need: the rmarkdown/pandoc xelatex template packages, the Rmds' header-includes, and the packages
+% kableExtra declares for LaTeX tables. A package missing from the image fails the build here, not in a knit.
+% Manual check on a machine with Singularity (seconds, from the repo root):
+%   cd $(mktemp -d) && singularity exec ${rimage} xelatex -interaction=nonstopmode -halt-on-error /opt/r4guts/check_latex.tex
+\documentclass[11pt]{article}
+% pandoc / rmarkdown template (xelatex branch)
+\usepackage{amsmath,amssymb}
+\usepackage{iftex}
+\usepackage{unicode-math}  % also loads fontspec
+\usepackage[margin=1in]{geometry}
+\usepackage{fancyvrb}
+\usepackage{framed}
+\usepackage{graphicx}
+\usepackage{footnote}      % the template's fallback when footnotehyper is absent
+\usepackage{bookmark}
+\usepackage{hyperref}
+% header-includes of the PDF stages
+\usepackage{longtable}
+\usepackage{booktabs}
+\usepackage{float}
+\usepackage{array}
+\usepackage{pdflscape}
+% kableExtra's LaTeX dependencies
+\usepackage{multirow}
+\usepackage{wrapfig}
+\usepackage{colortbl}
+\usepackage{tabu}
+\usepackage{threeparttable}
+\usepackage{threeparttablex}
+\usepackage[normalem]{ulem}
+\usepackage{makecell}
+\usepackage{xcolor}
+\begin{document}
+Balé creek, Chesson's $\alpha \geq 0.33$, Bray–Curtis $\approx 0.99$.
+
+\begin{table}[H]
+\centering
+\begin{threeparttable}
+\begin{tabular}{lrr}
+\toprule
+Creek & \multicolumn{2}{c}{$R^2$} \\
+\cmidrule(lr){2-3}
+ & PS1 & PS2 \\
+\midrule
+\rowcolor{gray!15} Ipassa & 0.142 & 0.115 \\
+\makecell[l]{Iboundji} & 0.061 & 0.094 \\
+\bottomrule
+\end{tabular}
+\begin{tablenotes}\item \sout{struck} note.\end{tablenotes}
+\end{threeparttable}
+\end{table}
+
+\begin{landscape}
+\begin{longtable}{ll}
+\toprule
+a & b \\
+\bottomrule
+\end{longtable}
+\end{landscape}
+\end{document}
